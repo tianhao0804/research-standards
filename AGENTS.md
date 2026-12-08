@@ -5,12 +5,12 @@ These rules apply to every project that links this repository as `_standards/`. 
 ## Read order
 1. The project's root `AGENTS.md` (goal, phase, key files, machines, environments, how to run).
 2. This file.
-3. Before creating files, directories, runs, environments, or transfers, consult [STRUCTURE.md](STRUCTURE.md), [NAMING.md](NAMING.md), and [PRACTICES.md](PRACTICES.md).
+3. Before creating files, directories, runs, environments, or transfers, consult [_standards/STRUCTURE.md](STRUCTURE.md), [_standards/NAMING.md](NAMING.md), and [_standards/PRACTICES.md](PRACTICES.md).
 
 ## Structure and naming
-- Put everything where [STRUCTURE.md](STRUCTURE.md) says. Create directories on demand, using exactly those names.
-- Name files and directories per [NAMING.md](NAMING.md). Never use `final`, `new`, `v2`, `old`, `tmp`, or `copy` as version markers.
-- Ask the user before creating a top-level directory that STRUCTURE.md does not define.
+- Put everything where [_standards/STRUCTURE.md](STRUCTURE.md) says. Create directories on demand, using exactly those names.
+- Name files and directories per [_standards/NAMING.md](NAMING.md). Never use `final`, `new`, `v2`, `old`, `tmp`, or `copy` as version markers.
+- Ask the user before creating a top-level directory that `_standards/STRUCTURE.md` does not define.
 
 ## Ask the user first
 Do not do any of the following without explicit approval in the current conversation:
@@ -37,7 +37,8 @@ Do not do any of the following without explicit approval in the current conversa
 - Keep each environment's definition file in `envs/` in sync with what is installed.
 
 ## Cross-model review
-- At the gates defined in [REVIEWER.md](REVIEWER.md) — finalizing an experiment or analysis plan, before a large HPC batch, before a conclusion goes into a paper, before merging important code — ask the user whether to request an independent review from the other model. Run it only after the user agrees.
-- Run reviews with `_standards/review.py` exactly as REVIEWER.md describes. The question states what to review; never include your own assessment or the answer you expect.
-- After a review, write a point-by-point response in the record's `## Author response` section. Do not accept findings blindly or dismiss them without evidence; disagreements go to the user.
-- When you are invoked as the reviewer, follow "Acting as reviewer" in REVIEWER.md.
+- At the gates defined in [_standards/REVIEWER.md](REVIEWER.md) — finalizing an experiment or analysis plan, before a large HPC batch, before a conclusion goes into a paper, before merging important code — ask the user whether to request an independent review from the other model. Run it only after the user agrees.
+- Run reviews with `_standards/review.py` exactly as `_standards/REVIEWER.md` describes. The question states what to review; never include your own assessment or the answer you expect.
+- A review can take up to `--timeout` minutes per call (two calls with `--blind-first`; default 15). Run `review.py` in the background, or give the shell tool a timeout at least that long.
+- After a review, write a point-by-point response in the record's newest `## Author response` section (each re-review with findings appends `## Author response (round N)`); only the newest is sent to the reviewer. Do not accept findings blindly or dismiss them without evidence; disagreements go to the user.
+- When you are invoked as the reviewer, follow "Acting as reviewer" in `_standards/REVIEWER.md`.

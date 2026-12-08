@@ -222,6 +222,15 @@ class ResumeArtifactsTest(ReviewCase):
         self.assertIn("- other.md", prompt)
         self.assertNotIn("- plan.md", prompt)
 
+    def test_parse_failed_record_can_be_resumed(self):
+        self.set_outputs(["this is not json", review_json()])
+        self.assertEqual(self.run_review(*BASIC).returncode, 6)
+        md_path = self.proj / "reviews" / f"{TODAY}_plan-check.md"
+        r = self.run_review("--resume", str(md_path))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.calls()), 2)
+        self.assertIn("## Re-review — ", md_path.read_text(encoding="utf-8"))
+
     def assert_unreadable_artifacts(self, old, new):
         md_path = self.make_record()
         text = md_path.read_text(encoding="utf-8")
