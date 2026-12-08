@@ -28,41 +28,57 @@ class InitTest(unittest.TestCase):
         r = self.run_init("proj", "--name", "demo-proj")
         self.assertEqual(r.returncode, 0, r.stderr)
         p = self.tmp / "proj"
-        agents = (p / "AGENTS.md").read_text()
+        agents = (p / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("# demo-proj", agents)
         self.assertIn("_standards/AGENTS.md", agents)
-        self.assertEqual((p / "CLAUDE.md").read_text(), "@AGENTS.md\n@_standards/AGENTS.md\n")
-        self.assertIn(date.today().isoformat(), (p / "README.md").read_text())
-        self.assertIn("_standards", (p / ".gitignore").read_text().splitlines())
+        self.assertEqual((p / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n@_standards/AGENTS.md\n")
+        self.assertIn(date.today().isoformat(), (p / "README.md").read_text(encoding="utf-8"))
+        self.assertIn("_standards", (p / ".gitignore").read_text(encoding="utf-8").splitlines())
         self.assertTrue((p / "notes" / "decisions.md").is_file())
         self.assertTrue((p / "_standards").is_symlink())
         self.assertEqual(os.readlink(p / "_standards"), str(self.std_home))
         self.assertTrue((p / ".git").is_dir())
         self.assertIn("created  AGENTS.md", r.stdout)
 
+    def test_project_inside_an_existing_repo_gets_its_own_repo(self):
+        parent = self.tmp / "parent"
+        parent.mkdir()
+        subprocess.run(["git", "init", "-q"], check=True, cwd=str(parent))
+        r = self.run_init("parent/proj")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((parent / "proj" / ".git").is_dir())
+        self.assertIn("created  .git", r.stdout)
+
+    def test_existing_repo_is_not_reinitialized(self):
+        (self.tmp / "proj").mkdir()
+        subprocess.run(["git", "init", "-q"], check=True, cwd=str(self.tmp / "proj"))
+        r = self.run_init("proj")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("created  .git\n", r.stdout)
+
     def test_default_name_is_directory_name(self):
         r = self.run_init("my-study", "--no-git")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("# my-study", (self.tmp / "my-study" / "AGENTS.md").read_text())
+        self.assertIn("# my-study", (self.tmp / "my-study" / "AGENTS.md").read_text(encoding="utf-8"))
         self.assertFalse((self.tmp / "my-study" / ".git").exists())
 
     def test_rerun_never_overwrites(self):
         self.run_init("proj", "--no-git")
-        (self.tmp / "proj" / "AGENTS.md").write_text("custom\n")
+        (self.tmp / "proj" / "AGENTS.md").write_text("custom\n", encoding="utf-8")
         r = self.run_init("proj", "--no-git")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((self.tmp / "proj" / "AGENTS.md").read_text(), "custom\n")
+        self.assertEqual((self.tmp / "proj" / "AGENTS.md").read_text(encoding="utf-8"), "custom\n")
         self.assertIn("skipped  AGENTS.md", r.stdout)
         self.assertIn("skipped  _standards", r.stdout)
 
     def test_link_mode_adopts_existing_project(self):
         p = self.tmp / "old"
         p.mkdir()
-        (p / ".gitignore").write_text("*.log\n")
+        (p / ".gitignore").write_text("*.log\n", encoding="utf-8")
         r = subprocess.run(["bash", str(INIT), "--link"], capture_output=True, text=True,
                            env=self.env, cwd=str(p))
         self.assertEqual(r.returncode, 0, r.stderr)
-        lines = (p / ".gitignore").read_text().splitlines()
+        lines = (p / ".gitignore").read_text(encoding="utf-8").splitlines()
         self.assertIn("*.log", lines)
         self.assertIn("_standards", lines)
         self.assertTrue((p / "_standards").is_symlink())
@@ -102,25 +118,30 @@ class InitTest(unittest.TestCase):
         r = subprocess.run(["bash", str(INIT), "--link"], capture_output=True, text=True,
                            env=self.env, cwd=str(p))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("# Study_2026.v1", (p / "AGENTS.md").read_text())
+        self.assertIn("# Study_2026.v1", (p / "AGENTS.md").read_text(encoding="utf-8"))
 
     def test_gitignore_policy(self):
         self.run_init("proj")
         p = self.tmp / "proj"
+        latex = [f"paper/main.{ext}" for ext in
+                 ("aux", "log", "out", "toc", "bbl", "blg", "fls", "fdb_latexmk", "synctex.gz")]
         files = ["data/raw/x.csv", "data/README.md", "runs/2026-01-01_a/run.md",
-                 "runs/2026-01-01_a/outputs/big.bin", "transfer/pkg.tar.gz", "transfer/LOG.md",
-                 "envs/_installed/a/bin/python", "envs/analysis.yml", ".env", "results/figures/f.pdf"]
+                 "runs/2026-01-01_a/outputs/big.bin", "runs/2026-01-01_a/slurm-123.out",
+                 "runs/2026-01-01_a/submit.sh", "transfer/pkg.tar.gz", "transfer/LOG.md",
+                 "envs/_installed/a/bin/python", "envs/analysis.yml", ".env", "results/figures/f.pdf",
+                 "paper/main.tex", "paper/refs.bib"] + latex
         for f in files:
             (p / f).parent.mkdir(parents=True, exist_ok=True)
-            (p / f).write_text("x")
+            (p / f).write_text("x", encoding="utf-8")
         out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
                              capture_output=True, text=True, cwd=str(p)).stdout
         tracked = {line[3:] for line in out.splitlines()}
-        for f in ["data/README.md", "runs/2026-01-01_a/run.md", "transfer/LOG.md",
-                  "envs/analysis.yml", "results/figures/f.pdf"]:
+        for f in ["data/README.md", "runs/2026-01-01_a/run.md", "runs/2026-01-01_a/submit.sh",
+                  "transfer/LOG.md", "envs/analysis.yml", "results/figures/f.pdf",
+                  "paper/main.tex", "paper/refs.bib"]:
             self.assertIn(f, tracked)
-        for f in ["data/raw/x.csv", "runs/2026-01-01_a/outputs/big.bin", "transfer/pkg.tar.gz",
-                  "envs/_installed/a/bin/python", ".env", "_standards"]:
+        for f in ["data/raw/x.csv", "runs/2026-01-01_a/outputs/big.bin", "runs/2026-01-01_a/slurm-123.out",
+                  "transfer/pkg.tar.gz", "envs/_installed/a/bin/python", ".env", "_standards"] + latex:
             self.assertNotIn(f, tracked)
 
 

@@ -79,7 +79,8 @@ if ! grep -qxF '_standards' "$dir/.gitignore"; then
   created+=(".gitignore: added _standards")
 fi
 
-if [ "$link_mode" -eq 0 ] && [ "$use_git" -eq 1 ] && ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+# Test for the project's own .git, not "inside any repo": a project in a parent repo still gets its own.
+if [ "$link_mode" -eq 0 ] && [ "$use_git" -eq 1 ] && [ ! -e "$dir/.git" ]; then
   git -C "$dir" init -q
   created+=(".git")
 fi

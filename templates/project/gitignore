@@ -10,6 +10,7 @@ data/*
 
 # Run outputs stay out of git
 runs/*/outputs/
+runs/*/slurm-*.out
 
 # Installed environments
 envs/_installed/
@@ -18,6 +19,17 @@ envs/_installed/
 # Transfer staging: only the log is versioned
 transfer/*
 !transfer/LOG.md
+
+# LaTeX build files
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.toc
+paper/*.bbl
+paper/*.blg
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.synctex.gz
 
 # Python, notebooks, OS
 __pycache__/

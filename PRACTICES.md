@@ -18,6 +18,7 @@ The working practices every project follows, from data handling to git. Director
 - The job script lives in the run directory and is committed.
 - Run a small test job before any large batch.
 - Large outputs stay on cluster storage, with the path recorded in `run.md`.
+- Point the scheduler's output/error files into `outputs/` (e.g. `#SBATCH --output=outputs/slurm-%j.out`); default `slurm-*.out` in the run directory is ignored as a fallback.
 
 ## 4. Analysis & results
 - Every figure and table is produced by a script; no manual edits.
@@ -48,7 +49,7 @@ The working practices every project follows, from data handling to git. Director
 | Path | In git? |
 |---|---|
 | `AGENTS.md`, `CLAUDE.md`, `README.md`, `.gitignore`, `notes/`, `src/`, `tests/`, `scripts/`, `configs/`, `analysis/`, `results/`, `paper/`, `reviews/`, `docs/`, `_archive/`, `pyproject.toml` and its lock file (Python-package projects), `envs/*.yml`/definition files, `data/README.md`, `transfer/LOG.md`, `runs/*/run.md`, the job script in each `runs/*/`, `runs/*/inputs/` | yes |
-| `_standards`, `.env`, `data/*` (except README), `runs/*/outputs/`, `envs/_installed/`, `.venv/`, `transfer/*` (except LOG.md), `__pycache__/`, `*.pyc`, `.ipynb_checkpoints/`, `.DS_Store` | no |
+| `_standards`, `.env`, `data/*` (except README), `runs/*/outputs/`, `runs/*/slurm-*.out`, `envs/_installed/`, `.venv/`, `transfer/*` (except LOG.md), LaTeX build files (`paper/*.aux`, `paper/*.log`, `paper/*.out`, `paper/*.toc`, `paper/*.bbl`, `paper/*.blg`, `paper/*.fls`, `paper/*.fdb_latexmk`, `paper/*.synctex.gz`), `__pycache__/`, `*.pyc`, `.ipynb_checkpoints/`, `.DS_Store` | no |
 
 The project `.gitignore` installed by `init.sh` implements this table.
 
