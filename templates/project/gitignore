@@ -1,0 +1,26 @@
+# research-standards link (machine-local)
+_standards
+
+# Secrets
+.env
+
+# Data: only the manifest is versioned
+data/*
+!data/README.md
+
+# Run outputs stay out of git
+runs/*/outputs/
+
+# Installed environments
+envs/_installed/
+.venv/
+
+# Transfer staging: only the log is versioned
+transfer/*
+!transfer/LOG.md
+
+# Python, notebooks, OS
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
