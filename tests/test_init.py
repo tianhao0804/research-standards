@@ -96,6 +96,14 @@ class InitTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("invalid project name", r.stderr)
 
+    def test_link_mode_accepts_conventional_directory_name(self):
+        p = self.tmp / "Study_2026.v1"
+        p.mkdir()
+        r = subprocess.run(["bash", str(INIT), "--link"], capture_output=True, text=True,
+                           env=self.env, cwd=str(p))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("# Study_2026.v1", (p / "AGENTS.md").read_text())
+
     def test_gitignore_policy(self):
         self.run_init("proj")
         p = self.tmp / "proj"

@@ -42,7 +42,7 @@ fi
 mkdir -p "$dir"
 dir="$(cd "$dir" && pwd)"
 name="${name:-$(basename "$dir")}"
-[[ "$name" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || die "invalid project name: $name (lowercase letters, digits, and single '-' separators)"
+[[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid project name: $name (letters, digits, . _ - only)"
 today="$(date +%Y-%m-%d)"
 
 created=(); skipped=()
