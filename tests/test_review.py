@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -11,6 +12,25 @@ from helpers import REVIEW, ReviewCase, review_json
 TODAY = date.today().isoformat()
 BASIC = ["--reviewer", "codex", "--name", "plan-check", "--artifact", "plan.md",
          "--question", "Review this experiment plan comprehensively."]
+
+
+def wait_gone(pid, seconds=5.0):
+    """True once no process has this pid (polls for up to `seconds`)."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def kill_quietly(pid):
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 class SingleStageTest(ReviewCase):
@@ -228,18 +248,49 @@ class ErrorTest(ReviewCase):
         self.assertEqual(r.returncode, 4)
         child = int(pidfile.read_text(encoding="utf-8"))
         try:
-            for _ in range(50):
-                try:
-                    os.kill(child, 0)
-                except ProcessLookupError:
-                    return
-                time.sleep(0.1)
-            self.fail("grandchild of the reviewer CLI survived the timeout")
+            self.assertTrue(wait_gone(child), "grandchild of the reviewer CLI survived the timeout")
         finally:
-            try:
-                os.kill(child, 9)
-            except ProcessLookupError:
-                pass
+            kill_quietly(child)
+
+    def test_timeout_does_not_wait_for_a_child_that_escaped_the_group(self):
+        # The escaped grandchild keeps the CLI's pipes open for 30 s; review.py must not wait for it.
+        pidfile = self.tmp / "child.pid"
+        start = time.monotonic()
+        try:
+            r = self.run_review(*BASIC, "--timeout", "0.05", FAKE_MODE="sleep_escaped",
+                                FAKE_PIDFILE=str(pidfile))
+            elapsed = time.monotonic() - start
+        finally:
+            if pidfile.exists():
+                kill_quietly(int(pidfile.read_text(encoding="utf-8")))
+        self.assertEqual(r.returncode, 4)
+        self.assertLess(elapsed, 15, "review.py waited for a descendant that left the process group")
+        self.assertEqual(self.records(), [])
+
+    def test_interrupt_kills_the_whole_process_group(self):
+        pidfile = self.tmp / "child.pid"
+        proc = self.start_review(*BASIC, FAKE_MODE="sleep_child", FAKE_PIDFILE=str(pidfile))
+        child = None
+        try:
+            for _ in range(100):
+                if pidfile.exists() and pidfile.read_text(encoding="utf-8"):
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("the reviewer CLI never started")
+            child = int(pidfile.read_text(encoding="utf-8"))
+            proc.send_signal(signal.SIGINT)
+            _, err = proc.communicate(timeout=15)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("KeyboardInterrupt", err)
+            self.assertTrue(wait_gone(child), "grandchild of the reviewer CLI survived Ctrl-C")
+            self.assertEqual(self.records(), [])
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+            if child is not None:
+                kill_quietly(child)
 
 
 if __name__ == "__main__":

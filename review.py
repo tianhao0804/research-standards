@@ -173,6 +173,16 @@ def reviewer_model(reviewer: str, stdout: str) -> str:
     return CODEX_DEFAULT_MODEL
 
 
+def kill_and_reap(proc: subprocess.Popen) -> None:
+    """SIGKILL the reviewer CLI's whole process group, then reap the CLI itself."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    # wait(), not communicate(): a descendant that left the group may still hold the pipes.
+    proc.wait()
+
+
 def run_reviewer(reviewer: str, root: Path, prompt: str, timeout_min: float,
                  session: str | None = None, info: dict | None = None) -> tuple[str, str]:
     """Run one reviewer call; returns (raw_reply, session_id).
@@ -194,12 +204,11 @@ def run_reviewer(reviewer: str, root: Path, prompt: str, timeout_min: float,
         try:
             stdout, stderr = proc.communicate(input=prompt, timeout=timeout_min * 60)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.communicate()
+            kill_and_reap(proc)
             raise ReviewError(EXIT_TIMEOUT, f"{reviewer} timed out after {timeout_min:g} min")
+        except BaseException:  # e.g. KeyboardInterrupt: never leave the CLI's process group running
+            kill_and_reap(proc)
+            raise
         if proc.returncode != 0:
             # claude reports some errors (e.g. not logged in) on stdout, not stderr
             detail = stderr.strip() or stdout.strip()
@@ -361,13 +370,82 @@ def run_stages(args, root: Path, arts: list[str],
 
     `info` is passed through to every run_reviewer call (it receives info["model"]).
     """
-    prompt = render_template("review.md", QUESTION=args.question, ARTIFACTS=format_artifacts(arts))
-    raw, session = run_reviewer(args.reviewer, root, prompt, args.timeout, info=info)
-    return [("review", prompt)], raw, session, ""
+    art_list = format_artifacts(arts)
+    if not args.blind_first:
+        prompt = render_template("review.md", QUESTION=args.question, ARTIFACTS=art_list)
+        raw, session = run_reviewer(args.reviewer, root, prompt, args.timeout, info=info)
+        return [("review", prompt)], raw, session, ""
+    p1 = render_template("blind_stage1.md", QUESTION=args.question, ARTIFACTS=art_list)
+    raw1, session = run_reviewer(args.reviewer, root, p1, args.timeout, info=info)
+    if session == "unknown":
+        raise ReviewError(EXIT_FAILED, "cannot continue blind-first review: reviewer returned no session id")
+    try:
+        approach = parse_review(raw1)["independent_approach"].strip()
+    except ValueError:
+        approach = raw1.strip()
+    p2 = render_template("blind_stage2.md", QUESTION=args.question, ARTIFACTS=art_list)
+    raw, session = run_reviewer(args.reviewer, root, p2, args.timeout, session=session, info=info)
+    return [("stage 1 (blind)", p1), ("stage 2 (artifacts)", p2)], raw, session, approach
+
+
+def record_field(text: str, key: str, last: bool = False) -> str | None:
+    matches = re.findall(rf"^- {re.escape(key)}: (.+)$", text, re.M)
+    if not matches:
+        return None
+    return (matches[-1] if last else matches[0]).strip()
+
+
+def record_section(text: str, heading: str) -> str:
+    m = re.search(rf"^{re.escape(heading)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return m.group(1).strip() if m else ""
 
 
 def resume_review(args) -> int:
-    raise ReviewError(EXIT_USAGE, "--resume is not implemented yet")
+    root = find_project_root(Path.cwd())
+    md_path = Path(args.resume)
+    md_path = (md_path if md_path.is_absolute() else Path.cwd() / md_path).resolve()
+    if not md_path.is_file():
+        raise ReviewError(EXIT_USAGE, f"review record not found: {args.resume}")
+    text = md_path.read_text(encoding="utf-8")
+    reviewer = record_field(text, "Reviewer")
+    session = record_field(text, "Session", last=True)
+    if reviewer not in ("codex", "claude"):
+        raise ReviewError(EXIT_USAGE, f"cannot read reviewer from {md_path.name}")
+    if args.reviewer and args.reviewer != reviewer:
+        raise ReviewError(EXIT_USAGE, f"record was made by {reviewer}; resume must use the same reviewer")
+    if not session or session == "unknown":
+        raise ReviewError(EXIT_USAGE, f"{md_path.name} has no resumable session id")
+    if args.artifact:
+        arts = resolve_artifacts(root, args.artifact)
+    else:
+        arts = re.findall(r"`([^`]+)`", record_field(text, "Artifacts") or "")
+    response = record_section(text, "## Author response") or "(no author response recorded)"
+
+    prompt = render_template("rereview.md", ARTIFACTS=format_artifacts(arts), AUTHOR_RESPONSE=response)
+    info: dict = {}
+    raw, new_session = run_reviewer(reviewer, root, prompt, args.timeout, session=session, info=info)
+    meta = {"date": now_str(), "reviewer": reviewer, "model": info.get("model", "unknown"),
+            "session": new_session, "commit": git_state(root), "artifacts": arts, "status": "ok"}
+    try:
+        data = parse_review(raw)
+    except ValueError as exc:
+        data = None
+        meta["status"] = "parse_failed"
+        print(f"review.py: reviewer output did not match the schema: {exc}", file=sys.stderr)
+
+    parts = ["", f"## Re-review — {meta['date']}", "", header_block(meta), ""]
+    parts += prompt_blocks([("re-review", prompt)], "###")
+    parts += review_body(data, raw)
+    with md_path.open("a", encoding="utf-8") as fh:
+        fh.write("\n".join(parts))
+
+    json_path = md_path.with_suffix(".json")
+    record = json.loads(json_path.read_text(encoding="utf-8")) if json_path.exists() else {"rereviews": []}
+    record.setdefault("rereviews", []).append({"meta": meta, "review": data,
+                                               "raw": raw if data is None else None})
+    json_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    print(f"appended re-review to {md_path.name}")
+    return EXIT_PARSE if data is None else 0
 
 
 def build_parser() -> argparse.ArgumentParser:

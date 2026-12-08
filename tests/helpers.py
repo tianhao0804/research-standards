@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -49,12 +50,25 @@ class ReviewCase(unittest.TestCase):
         if counter.exists():
             counter.unlink()
 
-    def run_review(self, *args, **extra_env):
+    def review_env(self, **extra_env):
         env = dict(os.environ, REVIEW_CMD_CODEX=str(FAKE), REVIEW_CMD_CLAUDE=str(FAKE),
                    FAKE_LOG=str(self.log), FAKE_OUTPUTS=str(self.outputs))
         env.update(extra_env)
+        return env
+
+    def run_review(self, *args, **extra_env):
         return subprocess.run([sys.executable, str(REVIEW), *args], capture_output=True,
-                              text=True, encoding="utf-8", env=env, cwd=str(self.proj))
+                              text=True, encoding="utf-8", env=self.review_env(**extra_env),
+                              cwd=str(self.proj))
+
+    def start_review(self, *args, **extra_env):
+        """Like run_review, but returns the running Popen (stdout/stderr piped)."""
+        def default_sigint():  # a parent that ignores SIGINT would otherwise be inherited
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+        return subprocess.Popen([sys.executable, str(REVIEW), *args], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                env=self.review_env(**extra_env), cwd=str(self.proj),
+                                preexec_fn=default_sigint)
 
     def calls(self):
         if not self.log.exists():
