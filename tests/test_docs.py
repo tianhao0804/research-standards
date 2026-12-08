@@ -20,9 +20,10 @@ class DocsTest(unittest.TestCase):
             self.assertNotRegex(text, r"\b(TBD|TODO|FIXME)\b", name)
 
     def test_structure_lists_every_directory(self):
-        text = self.read("STRUCTURE.md")
+        lines = self.read("STRUCTURE.md").splitlines()
         for d in DIRS:
-            self.assertIn(f"`{d}", text, d)
+            self.assertTrue(any(line.startswith(f"| `{d}") for line in lines),
+                            f"no table row for {d}")
 
     def test_agents_md_is_short_and_links_docs(self):
         text = self.read("AGENTS.md")
@@ -34,6 +35,23 @@ class DocsTest(unittest.TestCase):
         for name in DOCS:
             for target in re.findall(r"\]\(([^)#:]+)(?:#[^)]*)?\)", self.read(name)):
                 self.assertTrue((REPO / target).exists(), f"{name} links to missing {target}")
+
+    def git_table_row(self, in_git):
+        text = self.read("PRACTICES.md")
+        section = text.split("## 9. Git", 1)[1].split("\n## ", 1)[0]
+        rows = [l for l in section.splitlines() if l.rstrip().endswith(f"| {in_git} |")]
+        self.assertEqual(len(rows), 1, f"expected one '{in_git}' row in the PRACTICES git table")
+        return set(re.findall(r"`([^`]+)`", rows[0]))
+
+    def test_git_table_matches_gitignore(self):
+        lines = (REPO / "templates/project/gitignore").read_text().splitlines()
+        rules = [l.strip() for l in lines if l.strip() and not l.lstrip().startswith("#")]
+        ignored = {r for r in rules if not r.startswith("!")}
+        negated = {r[1:] for r in rules if r.startswith("!")}
+        no_row, yes_row = self.git_table_row("no"), self.git_table_row("yes")
+        self.assertEqual(no_row - ignored, set(), "in the 'no' row but not in gitignore")
+        self.assertEqual(ignored - no_row, set(), "in gitignore but not in the 'no' row")
+        self.assertEqual(negated - yes_row, set(), "gitignore exception missing from the 'yes' row")
 
     def test_item_templates_exist(self):
         for name in ["templates/run.md", "templates/data-README.md", "templates/transfer-LOG.md"]:

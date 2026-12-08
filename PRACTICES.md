@@ -47,10 +47,11 @@ The working practices every project follows, from data handling to git. Director
 
 | Path | In git? |
 |---|---|
-| `AGENTS.md`, `CLAUDE.md`, `README.md`, `notes/`, `src/`, `tests/`, `scripts/`, `configs/`, `analysis/`, `results/`, `paper/`, `reviews/`, `docs/`, `envs/*.yml`/definition files, `data/README.md`, `transfer/LOG.md`, `runs/*/run.md`, `runs/*/job.sh`, `runs/*/inputs/` | yes |
-| `_standards`, `.env`, `data/*` (except README), `runs/*/outputs/`, `envs/_installed/`, `.venv/`, `transfer/*` (except LOG.md) | no |
+| `AGENTS.md`, `CLAUDE.md`, `README.md`, `.gitignore`, `notes/`, `src/`, `tests/`, `scripts/`, `configs/`, `analysis/`, `results/`, `paper/`, `reviews/`, `docs/`, `_archive/`, `pyproject.toml` and its lock file (Python-package projects), `envs/*.yml`/definition files, `data/README.md`, `transfer/LOG.md`, `runs/*/run.md`, the job script in each `runs/*/`, `runs/*/inputs/` | yes |
+| `_standards`, `.env`, `data/*` (except README), `runs/*/outputs/`, `envs/_installed/`, `.venv/`, `transfer/*` (except LOG.md), `__pycache__/`, `*.pyc`, `.ipynb_checkpoints/`, `.DS_Store` | no |
 
 The project `.gitignore` installed by `init.sh` implements this table.
 
 ## 10. Tidiness
 - Retire material to `_archive/`; never scatter it.
+- `_archive/` is committed, so never move large data or run outputs into it; they stay where their ignore rules apply.

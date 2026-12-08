@@ -13,7 +13,7 @@ The fixed directory vocabulary for every project. Use exactly these names, and c
 | `configs/` | experiment / training / simulation configs | as needed |
 | `runs/` | every executed computation (HPC jobs, training, simulations): `runs/YYYY-MM-DD_<desc>/` containing `run.md`, job script, `inputs/`, `outputs/` (gitignored) | when computing |
 | `analysis/` | analysis scripts and notebooks consuming `data/` or `runs/` | when analyzing |
-| `results/` | script-generated figures and tables, each traceable to its script | when producing |
+| `results/` | script-generated figures and tables (in `results/figures/` and `results/tables/`), each traceable to its script | when producing |
 | `paper/` | manuscript | when writing |
 | `reviews/` | review records from `review.py` | created by first review |
 | `docs/` | software documentation | if needed |
@@ -30,11 +30,11 @@ The fixed directory vocabulary for every project. Use exactly these names, and c
 ```
 runs/YYYY-MM-DD_<desc>/
 ├── run.md        from _standards/templates/run.md
-├── job.sh        job script (committed)
+├── job.sh        job script, any name (committed)
 ├── inputs/       small inputs (committed)
-└── outputs/      outputs (gitignored; large outputs may live on cluster storage, path in run.md)
+└── outputs/      outputs and scheduler logs (gitignored; large outputs may live on cluster storage, path in run.md)
 ```
 
 ## Exception: Python-package projects
 
-If the project itself is a Python package, `pyproject.toml` and its lock file stay at the root.
+If the project itself is a Python package, `pyproject.toml` and its lock file stay at the root, and the tool-default `.venv/` may be used at the root (gitignored).
