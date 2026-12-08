@@ -1,6 +1,8 @@
 import json
+import os
 import subprocess
 import sys
+import time
 import unittest
 from datetime import date
 
@@ -15,16 +17,18 @@ class SingleStageTest(ReviewCase):
     def test_codex_review_writes_record(self):
         r = self.run_review(*BASIC)
         self.assertEqual(r.returncode, 0, r.stderr)
-        md = (self.proj / "reviews" / f"{TODAY}_plan-check.md").read_text()
-        for s in ["# Review: plan-check", "- Reviewer: codex", "- Session: fake-thread-1",
+        md = (self.proj / "reviews" / f"{TODAY}_plan-check.md").read_text(encoding="utf-8")
+        for s in ["# Review: plan-check", "- Reviewer: codex\n- Model: fake-codex-model",
+                  "- Session: fake-thread-1",
                   "- Artifacts: `plan.md`", "- Blind-first: no", "- Status: ok",
                   "**Verdict:** major", "#### F1 — major (confidence: high)",
                   "- Location: plan.md:3", "Which split is used for tuning?",
                   "## Author response", "- F1: "]:
             self.assertIn(s, md)
-        data = json.loads((self.proj / "reviews" / f"{TODAY}_plan-check.json").read_text())
+        data = json.loads((self.proj / "reviews" / f"{TODAY}_plan-check.json").read_text(encoding="utf-8"))
         self.assertEqual(data["review"]["verdict"], "major")
         self.assertEqual(data["meta"]["session"], "fake-thread-1")
+        self.assertEqual(data["meta"]["model"], "fake-codex-model")
         self.assertEqual(data["rereviews"], [])
 
     def test_codex_command_is_read_only_with_stdin_prompt(self):
@@ -42,19 +46,25 @@ class SingleStageTest(ReviewCase):
 
     def test_prompt_recorded_in_md(self):
         self.run_review(*BASIC)
-        md = (self.proj / "reviews" / f"{TODAY}_plan-check.md").read_text()
+        md = (self.proj / "reviews" / f"{TODAY}_plan-check.md").read_text(encoding="utf-8")
         self.assertIn("## Prompt", md)
         self.assertIn(self.calls()[0]["prompt"].strip(), md)
 
     def test_claude_review_uses_read_only_tools(self):
         r = self.run_review("--reviewer", "claude", *BASIC[2:])
         self.assertEqual(r.returncode, 0, r.stderr)
-        argv = self.calls()[0]["argv"]
+        call = self.calls()[0]
+        argv = call["argv"]
         self.assertIn("-p", argv)
         self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertEqual(argv[argv.index("--allowedTools") + 1], "Read,Grep,Glob")
         self.assertIn("--json-schema", argv)
-        md = (self.proj / "reviews" / f"{TODAY}_plan-check.md").read_text()
+        self.assertIn("Review this experiment plan comprehensively.", call["prompt"])
+        md = (self.proj / "reviews" / f"{TODAY}_plan-check.md").read_text(encoding="utf-8")
+        self.assertIn("- Reviewer: claude\n- Model: fake-claude-model", md)
         self.assertIn("- Session: fake-session-1", md)
+        data = json.loads((self.proj / "reviews" / f"{TODAY}_plan-check.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["meta"]["model"], "fake-claude-model")
 
     def test_claude_structured_output(self):
         r = self.run_review("--reviewer", "claude", *BASIC[2:], FAKE_STRUCTURED="1")
@@ -64,6 +74,32 @@ class SingleStageTest(ReviewCase):
         self.set_outputs(["```json\n" + review_json() + "\n```"])
         r = self.run_review(*BASIC)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_model_unknown_when_not_reported(self):
+        for reviewer, expected in (("codex", "codex default (from ~/.codex/config.toml)"),
+                                   ("claude", "unknown")):
+            with self.subTest(reviewer=reviewer):
+                self.set_outputs([review_json()])
+                name = f"model-{reviewer}"
+                r = self.run_review("--reviewer", reviewer, "--name", name, *BASIC[4:], FAKE_NO_MODEL="1")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                md = (self.proj / "reviews" / f"{TODAY}_{name}.md").read_text(encoding="utf-8")
+                self.assertIn(f"- Model: {expected}", md)
+
+    def test_template_values_are_not_expanded_again(self):
+        question = "Does {{ARTIFACTS}} and {{INSTRUCTIONS}} stay literal?"
+        r = self.run_review(*BASIC[:-1], question)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        prompt = self.calls()[0]["prompt"]
+        self.assertIn(f"Review request: {question}", prompt)
+        self.assertEqual(prompt.count("Assume the work contains errors"), 1)
+
+    def test_non_ascii_record_under_c_locale(self):
+        self.set_outputs([review_json(summary="数据 split — é")])
+        r = self.run_review(*BASIC, LC_ALL="C", LANG="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        md = (self.proj / "reviews" / f"{TODAY}_plan-check.md").read_text(encoding="utf-8")
+        self.assertIn("数据 split — é", md)
 
     def test_no_channel_for_author_assessment(self):
         out = subprocess.run([sys.executable, str(REVIEW), "--help"],
@@ -106,20 +142,27 @@ class ErrorTest(ReviewCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("AGENTS.md", r.stderr)
 
+    def test_blank_question(self):
+        r = self.run_review(*BASIC[:-1], "   ")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--question must not be empty", r.stderr)
+        self.assertEqual(self.calls(), [])
+
     def test_existing_record_not_overwritten(self):
         self.run_review(*BASIC)
         r = self.run_review(*BASIC)
         self.assertEqual(r.returncode, 2)
         self.assertIn("already exists", r.stderr)
+        self.assertEqual(len(self.calls()), 1)
 
     def test_parse_failed(self):
         self.set_outputs(["this is not json"])
         r = self.run_review(*BASIC)
         self.assertEqual(r.returncode, 6)
-        md = (self.proj / "reviews" / f"{TODAY}_plan-check.md").read_text()
+        md = (self.proj / "reviews" / f"{TODAY}_plan-check.md").read_text(encoding="utf-8")
         self.assertIn("- Status: parse_failed", md)
         self.assertIn("this is not json", md)
-        data = json.loads((self.proj / "reviews" / f"{TODAY}_plan-check.json").read_text())
+        data = json.loads((self.proj / "reviews" / f"{TODAY}_plan-check.json").read_text(encoding="utf-8"))
         self.assertIsNone(data["review"])
         self.assertEqual(data["raw"], "this is not json")
 
@@ -127,10 +170,36 @@ class ErrorTest(ReviewCase):
         self.set_outputs([review_json(verdict="looks fine")])
         self.assertEqual(self.run_review(*BASIC).returncode, 6)
 
+    def test_duplicate_finding_ids_is_parse_failed(self):
+        finding = json.loads(review_json())["findings"][0]
+        self.set_outputs([review_json(findings=[finding, dict(finding)])])
+        r = self.run_review(*BASIC)
+        self.assertEqual(r.returncode, 6)
+        self.assertIn("duplicate finding id", r.stderr)
+
+    def test_empty_finding_id_is_parse_failed(self):
+        finding = dict(json.loads(review_json())["findings"][0], id=" ")
+        self.set_outputs([review_json(findings=[finding])])
+        r = self.run_review(*BASIC)
+        self.assertEqual(r.returncode, 6)
+        self.assertIn("empty id", r.stderr)
+
     def test_cli_failure_writes_nothing(self):
         r = self.run_review(*BASIC, FAKE_MODE="fail")
         self.assertEqual(r.returncode, 5)
         self.assertIn("not logged in", r.stderr)
+        self.assertEqual(self.records(), [])
+
+    def test_cli_failure_reports_stdout_when_stderr_is_empty(self):
+        r = self.run_review(*BASIC, FAKE_MODE="fail_stdout")
+        self.assertEqual(r.returncode, 5)
+        self.assertIn("Not logged in", r.stderr)
+        self.assertEqual(self.records(), [])
+
+    def test_claude_is_error_result_fails(self):
+        r = self.run_review("--reviewer", "claude", *BASIC[2:], FAKE_MODE="claude_error")
+        self.assertEqual(r.returncode, 5)
+        self.assertIn("Not logged in", r.stderr)
         self.assertEqual(self.records(), [])
 
     def test_cli_not_found(self):
@@ -138,10 +207,39 @@ class ErrorTest(ReviewCase):
         self.assertEqual(r.returncode, 3)
         self.assertEqual(self.records(), [])
 
+    def test_cli_not_executable(self):
+        cli = self.tmp / "not-executable"
+        cli.write_text("#!/bin/sh\n", encoding="utf-8")
+        cli.chmod(0o644)
+        r = self.run_review(*BASIC, REVIEW_CMD_CODEX=str(cli))
+        self.assertEqual(r.returncode, 5)
+        self.assertIn("not-executable", r.stderr)
+        self.assertEqual(self.records(), [])
+
     def test_timeout(self):
         r = self.run_review(*BASIC, "--timeout", "0.02", FAKE_MODE="sleep")
         self.assertEqual(r.returncode, 4)
         self.assertEqual(self.records(), [])
+
+    def test_timeout_kills_the_whole_process_group(self):
+        pidfile = self.tmp / "child.pid"
+        r = self.run_review(*BASIC, "--timeout", "0.03", FAKE_MODE="sleep_child",
+                            FAKE_PIDFILE=str(pidfile))
+        self.assertEqual(r.returncode, 4)
+        child = int(pidfile.read_text(encoding="utf-8"))
+        try:
+            for _ in range(50):
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.1)
+            self.fail("grandchild of the reviewer CLI survived the timeout")
+        finally:
+            try:
+                os.kill(child, 9)
+            except ProcessLookupError:
+                pass
 
 
 if __name__ == "__main__":

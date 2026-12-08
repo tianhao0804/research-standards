@@ -34,8 +34,8 @@ class ReviewCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.proj = self.tmp / "proj"
         self.proj.mkdir()
-        (self.proj / "AGENTS.md").write_text("# proj\n")
-        (self.proj / "plan.md").write_text("# Plan\n\nTrain variants A and B.\n")
+        (self.proj / "AGENTS.md").write_text("# proj\n", encoding="utf-8")
+        (self.proj / "plan.md").write_text("# Plan\n\nTrain variants A and B.\n", encoding="utf-8")
         self.log = self.tmp / "calls.jsonl"
         self.outputs = self.tmp / "outputs.json"
         self.set_outputs([review_json()])
@@ -44,7 +44,7 @@ class ReviewCase(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def set_outputs(self, replies):
-        self.outputs.write_text(json.dumps(replies))
+        self.outputs.write_text(json.dumps(replies), encoding="utf-8")
         counter = Path(str(self.outputs) + ".count")
         if counter.exists():
             counter.unlink()
@@ -54,12 +54,12 @@ class ReviewCase(unittest.TestCase):
                    FAKE_LOG=str(self.log), FAKE_OUTPUTS=str(self.outputs))
         env.update(extra_env)
         return subprocess.run([sys.executable, str(REVIEW), *args], capture_output=True,
-                              text=True, env=env, cwd=str(self.proj))
+                              text=True, encoding="utf-8", env=env, cwd=str(self.proj))
 
     def calls(self):
         if not self.log.exists():
             return []
-        return [json.loads(line) for line in self.log.read_text().splitlines()]
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
 
     def records(self):
         d = self.proj / "reviews"

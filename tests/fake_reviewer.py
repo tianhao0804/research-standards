@@ -4,11 +4,18 @@
 Env:
   FAKE_LOG      file; one JSON line {"argv": [...], "prompt": "..."} is appended per call
   FAKE_OUTPUTS  file with a JSON list of reply strings, consumed one per call
-  FAKE_MODE     ok (default) | fail | sleep
+  FAKE_MODE     ok (default) | fail | fail_stdout | claude_error | sleep | sleep_child
+                fail         stderr "Error: not logged in", exit 1
+                fail_stdout  stdout "Not logged in", exit 1 (claude reports errors on stdout)
+                claude_error claude-style is_error result on stdout, exit 0
+                sleep        sleep 10 s
+                sleep_child  spawn a grandchild (pid written to FAKE_PIDFILE), then sleep 10 s
   FAKE_STRUCTURED  if set, claude replies via "structured_output" instead of "result"
+  FAKE_NO_MODEL    if set, no model is reported (codex event / claude modelUsage)
 """
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -16,32 +23,48 @@ from pathlib import Path
 
 def next_output():
     path = Path(os.environ["FAKE_OUTPUTS"])
-    outputs = json.loads(path.read_text())
+    outputs = json.loads(path.read_text(encoding="utf-8"))
     counter = Path(str(path) + ".count")
-    n = int(counter.read_text()) if counter.exists() else 0
-    counter.write_text(str(n + 1))
+    n = int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
+    counter.write_text(str(n + 1), encoding="utf-8")
     return outputs[min(n, len(outputs) - 1)]
 
 
 def main():
     argv = sys.argv[1:]
+    sys.stdin.reconfigure(encoding="utf-8")
     prompt = sys.stdin.read()
-    with open(os.environ["FAKE_LOG"], "a") as fh:
+    with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"argv": argv, "prompt": prompt}) + "\n")
     mode = os.environ.get("FAKE_MODE", "ok")
     if mode == "fail":
         print("Error: not logged in", file=sys.stderr)
         return 1
-    if mode == "sleep":
+    if mode == "fail_stdout":
+        print("Not logged in")
+        return 1
+    if mode == "claude_error":
+        print(json.dumps({"type": "result", "is_error": True, "result": "Not logged in",
+                          "session_id": "x"}))
+        return 0
+    if mode in ("sleep", "sleep_child"):
+        if mode == "sleep_child":
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            Path(os.environ["FAKE_PIDFILE"]).write_text(str(child.pid), encoding="utf-8")
         time.sleep(10)
         return 0
     reply = next_output()
+    with_model = not os.environ.get("FAKE_NO_MODEL")
     if argv and argv[0] == "exec":  # codex
-        Path(argv[argv.index("-o") + 1]).write_text(reply)
+        Path(argv[argv.index("-o") + 1]).write_text(reply, encoding="utf-8")
         print(json.dumps({"type": "thread.started", "thread_id": "fake-thread-1"}))
+        if with_model:
+            print(json.dumps({"type": "session.configured", "model": "fake-codex-model"}))
         print(json.dumps({"type": "turn.completed"}))
     else:  # claude
         obj = {"type": "result", "is_error": False, "session_id": "fake-session-1", "result": reply}
+        if with_model:
+            obj["modelUsage"] = {"fake-claude-model": {}}
         if os.environ.get("FAKE_STRUCTURED"):
             obj["structured_output"] = json.loads(reply)
             obj["result"] = ""

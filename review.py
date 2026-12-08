@@ -7,6 +7,7 @@ import datetime as _dt
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -58,11 +59,13 @@ def resolve_artifacts(root: Path, paths: list[str]) -> list[str]:
 def git_state(root: Path) -> str:
     try:
         head = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
-                              capture_output=True, text=True, check=True).stdout.strip()
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return "none (not a git repo or no commits)"
     dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain"],
-                           capture_output=True, text=True).stdout.strip()
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace").stdout.strip()
     return head + (" (dirty)" if dirty else "")
 
 
@@ -73,10 +76,11 @@ def now_str() -> str:
 # ---------- prompts ----------
 
 def render_template(name: str, **values: str) -> str:
-    values.setdefault("INSTRUCTIONS", (TEMPLATES / "instructions.md").read_text().strip())
-    text = (TEMPLATES / name).read_text()
-    for key, val in values.items():
-        text = text.replace("{{" + key + "}}", val)
+    if "INSTRUCTIONS" not in values:
+        values["INSTRUCTIONS"] = (TEMPLATES / "instructions.md").read_text(encoding="utf-8").strip()
+    text = (TEMPLATES / name).read_text(encoding="utf-8")
+    # One pass, so a value that itself contains "{{KEY}}" is never expanded again.
+    text = re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: values.get(m.group(1), m.group(0)), text)
     return text.strip() + "\n"
 
 
@@ -102,7 +106,7 @@ def build_command(reviewer: str, root: Path, out_file: Path, session: str | None
             cmd.append(session)
         return cmd + ["-"]
     cmd = [reviewer_bin("claude"), "-p", "--output-format", "json",
-           "--json-schema", SCHEMA_PATH.read_text(),
+           "--json-schema", SCHEMA_PATH.read_text(encoding="utf-8"),
            "--tools", READ_ONLY_TOOLS, "--allowedTools", READ_ONLY_TOOLS]
     if session:
         cmd += ["--resume", session]
@@ -122,14 +126,20 @@ def codex_session_id(stdout: str) -> str:
     return "unknown"
 
 
-def claude_payload(stdout: str) -> tuple[str, str]:
+def claude_result(stdout: str) -> dict | None:
+    """The result object of `claude -p --output-format json` (a dict, or a list of events)."""
     try:
         obj = json.loads(stdout)
     except ValueError:
-        return stdout, "unknown"
+        return None
     if isinstance(obj, list):
         obj = next((e for e in reversed(obj) if isinstance(e, dict) and e.get("type") == "result"), {})
-    if not isinstance(obj, dict):
+    return obj if isinstance(obj, dict) else None
+
+
+def claude_payload(stdout: str) -> tuple[str, str]:
+    obj = claude_result(stdout)
+    if obj is None:
         return stdout, "unknown"
     sid = str(obj.get("session_id") or "unknown")
     if obj.get("is_error"):
@@ -139,27 +149,72 @@ def claude_payload(stdout: str) -> tuple[str, str]:
     return str(obj.get("result", "")), sid
 
 
+CODEX_DEFAULT_MODEL = "codex default (from ~/.codex/config.toml)"
+
+
+def reviewer_model(reviewer: str, stdout: str) -> str:
+    """Model that produced the reply, as reported in the CLI's JSON output."""
+    if reviewer == "claude":
+        obj = claude_result(stdout) or {}
+        usage = obj.get("modelUsage")
+        if isinstance(usage, dict) and usage:
+            return ", ".join(usage)
+        return str(obj["model"]) if obj.get("model") else "unknown"
+    for line in stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        for cand in [ev] + [ev[k] for k in ("item", "msg", "payload") if isinstance(ev.get(k), dict)]:
+            if isinstance(cand.get("model"), str) and cand["model"]:
+                return cand["model"]
+    return CODEX_DEFAULT_MODEL
+
+
 def run_reviewer(reviewer: str, root: Path, prompt: str, timeout_min: float,
-                 session: str | None = None) -> tuple[str, str]:
+                 session: str | None = None, info: dict | None = None) -> tuple[str, str]:
+    """Run one reviewer call; returns (raw_reply, session_id).
+
+    If `info` is given, `info["model"]` is set to the model that answered.
+    """
     with tempfile.TemporaryDirectory() as td:
         out_file = Path(td) / "last_message.txt"
         cmd = build_command(reviewer, root, out_file, session)
         try:
-            proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True,
-                                  cwd=str(root), timeout=timeout_min * 60)
+            # Own session/process group, so a timeout can kill the CLI's children too.
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                    errors="replace", cwd=str(root), start_new_session=True)
         except FileNotFoundError:
             raise ReviewError(EXIT_NOT_FOUND, f"reviewer CLI not found: {cmd[0]} (install it or check PATH)")
+        except OSError as exc:
+            raise ReviewError(EXIT_FAILED, f"could not run reviewer CLI {cmd[0]}: {exc}")
+        try:
+            stdout, stderr = proc.communicate(input=prompt, timeout=timeout_min * 60)
         except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
             raise ReviewError(EXIT_TIMEOUT, f"{reviewer} timed out after {timeout_min:g} min")
         if proc.returncode != 0:
-            tail = "\n".join(proc.stderr.strip().splitlines()[-15:])
+            # claude reports some errors (e.g. not logged in) on stdout, not stderr
+            detail = stderr.strip() or stdout.strip()
+            tail = "\n".join(detail.splitlines()[-15:])
             raise ReviewError(EXIT_FAILED,
                               f"{reviewer} exited with code {proc.returncode} (not logged in? no network?)\n{tail}")
         if reviewer == "codex":
-            raw = out_file.read_text() if out_file.exists() else ""
-            return raw, session or codex_session_id(proc.stdout)
-        raw, sid = claude_payload(proc.stdout)
-        return raw, sid if sid != "unknown" else (session or sid)
+            raw = out_file.read_text(encoding="utf-8") if out_file.exists() else ""
+            result = raw, session or codex_session_id(stdout)
+        else:
+            raw, sid = claude_payload(stdout)
+            result = raw, sid if sid != "unknown" else (session or sid)
+        if info is not None:
+            info["model"] = reviewer_model(reviewer, stdout)
+        return result
 
 
 # ---------- parsing and rendering ----------
@@ -181,10 +236,16 @@ def validate_review(d) -> list[str]:
     if not isinstance(findings, list):
         problems.append("findings must be a list")
         return problems
+    seen = set()
     for i, f in enumerate(findings):
         if not isinstance(f, dict) or any(not isinstance(f.get(k), str) for k in FINDING_KEYS):
             problems.append(f"finding {i} is missing string fields")
             continue
+        if not f["id"].strip():
+            problems.append(f"finding {i} has an empty id")
+        elif f["id"] in seen:
+            problems.append(f"duplicate finding id: {f['id']}")
+        seen.add(f["id"])
         if f["severity"] not in SEVERITIES:
             problems.append(f"finding {f['id']}: bad severity {f['severity']!r}")
         if f["confidence"] not in CONFIDENCES:
@@ -224,7 +285,7 @@ def render_review(d: dict) -> str:
 
 def header_block(meta: dict) -> str:
     arts = ", ".join(f"`{a}`" for a in meta["artifacts"])
-    rows = [f"- Date: {meta['date']}", f"- Reviewer: {meta['reviewer']}",
+    rows = [f"- Date: {meta['date']}", f"- Reviewer: {meta['reviewer']}", f"- Model: {meta['model']}",
             f"- Session: {meta['session']}", f"- Commit: {meta['commit']}", f"- Artifacts: {arts}"]
     if "question" in meta:
         rows.append(f"- Question: {' '.join(meta['question'].split())}")
@@ -263,11 +324,12 @@ def new_review(args) -> int:
     if md_path.exists() or json_path.exists():
         raise ReviewError(EXIT_USAGE, f"reviews/{md_path.name} already exists; choose another --name or use --resume")
 
-    prompts, raw, session, approach = run_stages(args, root, arts)
+    info: dict = {}
+    prompts, raw, session, approach = run_stages(args, root, arts, info)
 
-    meta = {"date": now_str(), "reviewer": args.reviewer, "session": session,
-            "commit": git_state(root), "artifacts": arts, "question": args.question,
-            "blind_first": bool(args.blind_first), "status": "ok"}
+    meta = {"date": now_str(), "reviewer": args.reviewer, "model": info.get("model", "unknown"),
+            "session": session, "commit": git_state(root), "artifacts": arts,
+            "question": args.question, "blind_first": bool(args.blind_first), "status": "ok"}
     try:
         data = parse_review(raw)
     except ValueError as exc:
@@ -285,18 +347,22 @@ def new_review(args) -> int:
                   "<!-- For each finding: accept | reject — reason — action taken. -->", ""]
         parts += [f"- {f['id']}: " for f in data["findings"]] + [""]
     md_path.parent.mkdir(exist_ok=True)
-    md_path.write_text("\n".join(parts))
+    md_path.write_text("\n".join(parts), encoding="utf-8")
     json_path.write_text(json.dumps({"meta": meta, "review": data,
                                      "raw": raw if data is None else None,
-                                     "rereviews": []}, indent=2) + "\n")
+                                     "rereviews": []}, indent=2) + "\n", encoding="utf-8")
     print(f"wrote reviews/{md_path.name}")
     return EXIT_PARSE if data is None else 0
 
 
-def run_stages(args, root: Path, arts: list[str]) -> tuple[list[tuple[str, str]], str, str, str]:
-    """Run the reviewer; returns (prompts, raw_reply, session_id, independent_approach)."""
+def run_stages(args, root: Path, arts: list[str],
+               info: dict | None = None) -> tuple[list[tuple[str, str]], str, str, str]:
+    """Run the reviewer; returns (prompts, raw_reply, session_id, independent_approach).
+
+    `info` is passed through to every run_reviewer call (it receives info["model"]).
+    """
     prompt = render_template("review.md", QUESTION=args.question, ARTIFACTS=format_artifacts(arts))
-    raw, session = run_reviewer(args.reviewer, root, prompt, args.timeout)
+    raw, session = run_reviewer(args.reviewer, root, prompt, args.timeout, info=info)
     return [("review", prompt)], raw, session, ""
 
 
