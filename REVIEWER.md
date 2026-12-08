@@ -1,0 +1,77 @@
+# Cross-model review protocol
+
+An independent second model reviews important work before you rely on it. Claude can call Codex and Codex can call Claude, using the same tool and protocol: `_standards/review.py`.
+
+## Roles
+- **Author** — the agent that produced the work.
+- **Reviewer** — the other model, run read-only through `review.py`.
+- **User** — the final arbiter of every disagreement.
+
+## When to review
+The author must **offer** a review (and run it only after the user agrees) at these gates:
+1. Finalizing an experiment or analysis plan.
+2. Before submitting a large HPC batch.
+3. Before a conclusion goes into a paper.
+4. Before merging important code.
+
+The user may request a review at any other time. There are no automatic loops: at most one re-review per gate unless the user asks again.
+
+## What the reviewer sees
+- **Yes:** the complete artifacts exactly as they are — plans, code, results, figures, and the conclusions written in them — plus the project `AGENTS.md`.
+- **No:** commentary that steers the review: self-assessments ("I verified this"), focus directions ("mainly check step 3"), requested verdicts ("please confirm this is correct"), or earlier review records (except in a re-review).
+
+`review.py` has no option for author commentary. The question states only *what* to review:
+
+| Good `--question` | Bad `--question` |
+|---|---|
+| "Review this experiment plan comprehensively." | "Confirm this plan is sound; I already checked the baselines." |
+| "Review the analysis and the claims drawn from it in section 3." | "The stats are fine, just check the figure." |
+| "Review this implementation of the data loader against plan.md." | "Make sure my fix for the off-by-one bug is right." |
+
+## How to run
+```bash
+# Standard review (from anywhere inside the project)
+_standards/review.py --reviewer codex --name lr-sweep-plan \
+    --artifact notes/2026-12-08_lr-sweep-plan.md --artifact configs/lr-sweep.yml \
+    --question "Review this experiment plan comprehensively."
+
+# Blind-first: reviewer drafts its own approach before seeing the artifacts (two calls, ~2x cost)
+_standards/review.py --reviewer claude --name model-choice --blind-first \
+    --artifact notes/2026-12-08_model-choice.md \
+    --question "Which model family should we use to predict X from Y, and how should we validate it?"
+
+# Re-review after revising (same reviewer session; reuses the recorded artifacts unless --artifact is given)
+_standards/review.py --resume reviews/2026-12-08_lr-sweep-plan.md
+```
+Use `--reviewer codex` when you are Claude and `--reviewer claude` when you are Codex. `--timeout` sets minutes per call (default 15). Use blind-first for important design decisions where an independent answer is worth the extra call. Its limitation: the reviewer can read the whole repository, so stage-1 blindness is enforced by instruction, not by the sandbox.
+
+## Records
+Each review writes, in the project:
+- `reviews/YYYY-MM-DD_<name>.md` — header (reviewer, model, session, commit, artifacts, question), the exact prompt(s), the verdict and findings, an `## Author response` section, and any `## Re-review` sections.
+- `reviews/YYYY-MM-DD_<name>.json` — the raw structured output.
+
+Both are committed to git. Verdicts: `accept`, `minor`, `major`, `reject`. Each finding has an id, severity (`critical`, `major`, `minor`, `nit`), location, claim, evidence, suggestion, and confidence (`high`, `med`, `low`). `open_questions` lists what the reviewer could not determine.
+
+## Responding to a review
+1. Fill in `## Author response` with one line per finding: `accept` or `reject` — reason — action taken.
+2. Reject only with evidence. Never accept a finding you have not checked.
+3. Bring disagreements and open questions to the user.
+4. After revising, offer a re-review (`--resume`).
+
+## Errors
+| Exit | Meaning | What to do |
+|---|---|---|
+| 2 | usage error (bad arguments, record exists, no project root) | fix the command |
+| 3 | reviewer CLI not found | tell the user; it must be installed and on PATH |
+| 4 | timeout | retry with a larger `--timeout`, or narrow the artifacts |
+| 5 | reviewer CLI failed (not logged in, no network) | tell the user; show the error |
+| 6 | output did not match the schema (`parse_failed`) | the raw output is in the record; tell the user |
+
+When Codex runs `--reviewer claude`, the call needs network access; the user approves it in Codex.
+
+## Acting as reviewer
+If you were started by `review.py`, you are the reviewer:
+- Stay read-only. Do not create, modify, or delete files, and do not run commands with side effects.
+- Assume the work contains errors and look for them. Do not defer to the author.
+- Back every finding with evidence from the files; put anything you cannot verify in `open_questions`.
+- Answer only in the JSON schema the prompt requires.

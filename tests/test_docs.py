@@ -31,6 +31,12 @@ class DocsTest(unittest.TestCase):
         for ref in ["STRUCTURE.md", "NAMING.md", "PRACTICES.md", "REVIEWER.md", "## Cross-model review"]:
             self.assertIn(ref, text)
 
+    def test_reviewer_md_has_sections(self):
+        text = self.read("REVIEWER.md")
+        for heading in ["## Acting as reviewer", "## When to review",
+                        "## What the reviewer sees", "## Responding to a review"]:
+            self.assertIn(heading, text)
+
     def test_relative_links_resolve(self):
         for name in DOCS:
             for target in re.findall(r"\]\(([^)#:]+)(?:#[^)]*)?\)", self.read(name)):
