@@ -16,6 +16,9 @@ The author must **offer** a review (and run it only after the user agrees) at th
 
 The user may request a review at any other time. There are no automatic loops: at most one re-review per gate unless the user asks again.
 
+## Review scope
+Every review is comprehensive. The reviewer applies one checklist — design (assumptions, controls, baselines, simpler alternatives), code correctness, analysis and statistics, whether conclusions match evidence, figure integrity, reproducibility, precision of claims — to whatever the artifacts contain. There are no review modes.
+
 ## What the reviewer sees
 - **Yes:** the complete artifacts exactly as they are — plans, code, results, figures, and the conclusions written in them — plus the project `AGENTS.md`.
 - **No:** commentary that steers the review: self-assessments ("I verified this"), focus directions ("mainly check step 3"), requested verdicts ("please confirm this is correct"), or earlier review records (except in a re-review).
@@ -30,7 +33,7 @@ The user may request a review at any other time. There are no automatic loops: a
 
 ## How to run
 ```bash
-# Standard review (from anywhere inside the project)
+# Standard review (run from the project root)
 _standards/review.py --reviewer codex --name lr-sweep-plan \
     --artifact notes/2026-12-08_lr-sweep-plan.md --artifact configs/lr-sweep.yml \
     --question "Review this experiment plan comprehensively."
@@ -47,10 +50,10 @@ Use `--reviewer codex` when you are Claude and `--reviewer claude` when you are 
 
 ## Records
 Each review writes, in the project:
-- `reviews/YYYY-MM-DD_<name>.md` — header (reviewer, model, session, commit, artifacts, question), the exact prompt(s), the verdict and findings, an `## Author response` section, and any `## Re-review` sections.
+- `reviews/YYYY-MM-DD_<name>.md` — header (date, reviewer, model, session, commit, artifacts, question, blind-first, status — `parse_failed` is marked here), the exact prompt(s), the verdict and findings, an `## Author response` section, and any `## Re-review` sections.
 - `reviews/YYYY-MM-DD_<name>.json` — the raw structured output.
 
-Both are committed to git. Verdicts: `accept`, `minor`, `major`, `reject`. Each finding has an id, severity (`critical`, `major`, `minor`, `nit`), location, claim, evidence, suggestion, and confidence (`high`, `med`, `low`). `open_questions` lists what the reviewer could not determine.
+Both are committed to git. Verdicts: `accept`, `minor`, `major`, `reject`. Each finding has an id, severity (`critical`, `major`, `minor`, `nit`), location, claim, evidence, suggestion, and confidence (`high`, `med`, `low`). `open_questions` lists what the reviewer could not determine. `resolved_ids` lists findings a re-review found fixed; `independent_approach` holds the reviewer's own approach in blind-first reviews.
 
 ## Responding to a review
 1. Fill in `## Author response` with one line per finding: `accept` or `reject` — reason — action taken.

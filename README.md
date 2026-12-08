@@ -12,7 +12,7 @@ Shared conventions for research projects: agent instructions for Claude Code and
 | [PRACTICES.md](PRACTICES.md) | data, runs, HPC, environments, notes, transfers, git |
 | `init.sh` | scaffold a project / recreate its `_standards` link |
 | `review.py` | run an independent review (Python 3.8+, stdlib only) |
-| `templates/` | files installed or copied into projects |
+| `templates/` | files `init.sh` installs, per-item templates agents copy (`run.md`, data manifest, transfer log), and `review.py`'s prompts and schema (`templates/review/`) |
 
 ## Install (once per machine)
 The repository must live at `~/research-standards` (override with `RESEARCH_STANDARDS_HOME`).
@@ -30,6 +30,7 @@ Requirements: bash, git, Python 3.8+; `codex` and/or `claude` CLIs logged in for
 # Existing project, or after cloning a project onto a new machine
 cd ~/projects/my-study && ~/research-standards/init.sh --link
 ```
+New projects also accept `--name <project-name>` (default: directory name) and `--no-git` (skip `git init`). `--link` also adds any missing core files and never overwrites existing files.
 Then fill in the project's `AGENTS.md` (goal, phase, key files, machines, environments, how to run).
 
 How it fits together: each project's `_standards` is a symlink to `~/research-standards` and is gitignored, so every project always follows the latest standards. Codex reads the project `AGENTS.md`, which points to `_standards/AGENTS.md`; Claude Code reads `CLAUDE.md`, which imports both.

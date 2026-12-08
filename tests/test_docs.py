@@ -35,7 +35,7 @@ class DocsTest(unittest.TestCase):
         text = self.read("REVIEWER.md")
         for heading in ["## Acting as reviewer", "## When to review",
                         "## What the reviewer sees", "## Responding to a review"]:
-            self.assertIn(heading, text)
+            self.assertRegex(text, rf"(?m)^{re.escape(heading)}$")
 
     def test_relative_links_resolve(self):
         for name in DOCS:
