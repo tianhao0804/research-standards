@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Independent cross-model review of research artifacts. See REVIEWER.md."""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TEMPLATES = HERE / "templates" / "review"
+SCHEMA_PATH = TEMPLATES / "schema.json"
+NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+VERDICTS = ("accept", "minor", "major", "reject")
+SEVERITIES = ("critical", "major", "minor", "nit")
+CONFIDENCES = ("high", "med", "low")
+FINDING_KEYS = ("id", "severity", "location", "claim", "evidence", "suggestion", "confidence")
+READ_ONLY_TOOLS = "Read,Grep,Glob"
+
+EXIT_USAGE, EXIT_NOT_FOUND, EXIT_TIMEOUT, EXIT_FAILED, EXIT_PARSE = 2, 3, 4, 5, 6
+
+
+class ReviewError(Exception):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+# ---------- project context ----------
+
+def find_project_root(start: Path) -> Path:
+    cur = start.resolve()
+    for p in [cur, *cur.parents]:
+        if (p / "AGENTS.md").is_file():
+            return p
+    raise ReviewError(EXIT_USAGE, "no AGENTS.md found here or in any parent; run from inside a project")
+
+
+def resolve_artifacts(root: Path, paths: list[str]) -> list[str]:
+    out = []
+    for p in paths:
+        full = Path(p) if Path(p).is_absolute() else Path.cwd() / p
+        full = full.resolve()
+        if not full.exists():
+            raise ReviewError(EXIT_USAGE, f"artifact not found: {p}")
+        try:
+            out.append(full.relative_to(root).as_posix())
+        except ValueError:
+            raise ReviewError(EXIT_USAGE, f"artifact outside project root: {p}")
+    return out
+
+
+def git_state(root: Path) -> str:
+    try:
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "none (not a git repo or no commits)"
+    dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain"],
+                           capture_output=True, text=True).stdout.strip()
+    return head + (" (dirty)" if dirty else "")
+
+
+def now_str() -> str:
+    return _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+# ---------- prompts ----------
+
+def render_template(name: str, **values: str) -> str:
+    values.setdefault("INSTRUCTIONS", (TEMPLATES / "instructions.md").read_text().strip())
+    text = (TEMPLATES / name).read_text()
+    for key, val in values.items():
+        text = text.replace("{{" + key + "}}", val)
+    return text.strip() + "\n"
+
+
+def format_artifacts(arts: list[str]) -> str:
+    return "\n".join(f"- {a}" for a in arts)
+
+
+# ---------- running reviewers ----------
+
+def reviewer_bin(reviewer: str) -> str:
+    return os.environ.get(f"REVIEW_CMD_{reviewer.upper()}", reviewer)
+
+
+def build_command(reviewer: str, root: Path, out_file: Path, session: str | None) -> list[str]:
+    if reviewer == "codex":
+        cmd = [reviewer_bin("codex"), "exec"]
+        if session:
+            cmd += ["resume", "--skip-git-repo-check", "-c", 'sandbox_mode="read-only"']
+        else:
+            cmd += ["--skip-git-repo-check", "--sandbox", "read-only", "-C", str(root)]
+        cmd += ["--output-schema", str(SCHEMA_PATH), "-o", str(out_file), "--json"]
+        if session:
+            cmd.append(session)
+        return cmd + ["-"]
+    cmd = [reviewer_bin("claude"), "-p", "--output-format", "json",
+           "--json-schema", SCHEMA_PATH.read_text(),
+           "--tools", READ_ONLY_TOOLS, "--allowedTools", READ_ONLY_TOOLS]
+    if session:
+        cmd += ["--resume", session]
+    return cmd
+
+
+def codex_session_id(stdout: str) -> str:
+    for line in stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            for key in ("thread_id", "session_id"):
+                if ev.get(key):
+                    return str(ev[key])
+    return "unknown"
+
+
+def claude_payload(stdout: str) -> tuple[str, str]:
+    try:
+        obj = json.loads(stdout)
+    except ValueError:
+        return stdout, "unknown"
+    if isinstance(obj, list):
+        obj = next((e for e in reversed(obj) if isinstance(e, dict) and e.get("type") == "result"), {})
+    if not isinstance(obj, dict):
+        return stdout, "unknown"
+    sid = str(obj.get("session_id") or "unknown")
+    if obj.get("is_error"):
+        raise ReviewError(EXIT_FAILED, f"claude reported an error: {str(obj.get('result'))[:500]}")
+    if isinstance(obj.get("structured_output"), dict):
+        return json.dumps(obj["structured_output"]), sid
+    return str(obj.get("result", "")), sid
+
+
+def run_reviewer(reviewer: str, root: Path, prompt: str, timeout_min: float,
+                 session: str | None = None) -> tuple[str, str]:
+    with tempfile.TemporaryDirectory() as td:
+        out_file = Path(td) / "last_message.txt"
+        cmd = build_command(reviewer, root, out_file, session)
+        try:
+            proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True,
+                                  cwd=str(root), timeout=timeout_min * 60)
+        except FileNotFoundError:
+            raise ReviewError(EXIT_NOT_FOUND, f"reviewer CLI not found: {cmd[0]} (install it or check PATH)")
+        except subprocess.TimeoutExpired:
+            raise ReviewError(EXIT_TIMEOUT, f"{reviewer} timed out after {timeout_min:g} min")
+        if proc.returncode != 0:
+            tail = "\n".join(proc.stderr.strip().splitlines()[-15:])
+            raise ReviewError(EXIT_FAILED,
+                              f"{reviewer} exited with code {proc.returncode} (not logged in? no network?)\n{tail}")
+        if reviewer == "codex":
+            raw = out_file.read_text() if out_file.exists() else ""
+            return raw, session or codex_session_id(proc.stdout)
+        raw, sid = claude_payload(proc.stdout)
+        return raw, sid if sid != "unknown" else (session or sid)
+
+
+# ---------- parsing and rendering ----------
+
+def validate_review(d) -> list[str]:
+    if not isinstance(d, dict):
+        return ["top level is not an object"]
+    problems = []
+    if d.get("verdict") not in VERDICTS:
+        problems.append(f"bad verdict: {d.get('verdict')!r}")
+    for key in ("summary", "independent_approach"):
+        if not isinstance(d.get(key), str):
+            problems.append(f"{key} must be a string")
+    for key in ("open_questions", "resolved_ids"):
+        v = d.get(key)
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            problems.append(f"{key} must be a list of strings")
+    findings = d.get("findings")
+    if not isinstance(findings, list):
+        problems.append("findings must be a list")
+        return problems
+    for i, f in enumerate(findings):
+        if not isinstance(f, dict) or any(not isinstance(f.get(k), str) for k in FINDING_KEYS):
+            problems.append(f"finding {i} is missing string fields")
+            continue
+        if f["severity"] not in SEVERITIES:
+            problems.append(f"finding {f['id']}: bad severity {f['severity']!r}")
+        if f["confidence"] not in CONFIDENCES:
+            problems.append(f"finding {f['id']}: bad confidence {f['confidence']!r}")
+    return problems
+
+
+def parse_review(raw: str) -> dict:
+    text = raw.strip()
+    m = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.S)
+    if m:
+        text = m.group(1)
+    data = json.loads(text)
+    problems = validate_review(data)
+    if problems:
+        raise ValueError("; ".join(problems))
+    return data
+
+
+def render_review(d: dict) -> str:
+    lines = [f"**Verdict:** {d['verdict']}", "", d["summary"].strip(), ""]
+    if d["independent_approach"].strip():
+        lines += ["### Independent approach (blind-first)", "", d["independent_approach"].strip(), ""]
+    if d["resolved_ids"]:
+        lines += ["**Resolved:** " + ", ".join(d["resolved_ids"]), ""]
+    lines += ["### Findings", ""]
+    if not d["findings"]:
+        lines += ["None.", ""]
+    for f in d["findings"]:
+        lines += [f"#### {f['id']} — {f['severity']} (confidence: {f['confidence']})",
+                  f"- Location: {f['location']}", f"- Claim: {f['claim']}",
+                  f"- Evidence: {f['evidence']}", f"- Suggestion: {f['suggestion']}", ""]
+    lines += ["### Open questions", ""]
+    lines += [f"- {q}" for q in d["open_questions"]] or ["None."]
+    return "\n".join(lines) + "\n"
+
+
+def header_block(meta: dict) -> str:
+    arts = ", ".join(f"`{a}`" for a in meta["artifacts"])
+    rows = [f"- Date: {meta['date']}", f"- Reviewer: {meta['reviewer']}",
+            f"- Session: {meta['session']}", f"- Commit: {meta['commit']}", f"- Artifacts: {arts}"]
+    if "question" in meta:
+        rows.append(f"- Question: {' '.join(meta['question'].split())}")
+    if "blind_first" in meta:
+        rows.append("- Blind-first: " + ("yes (stage-1 blindness is enforced by instruction, not by the sandbox)"
+                                         if meta["blind_first"] else "no"))
+    rows.append(f"- Status: {meta['status']}")
+    return "\n".join(rows)
+
+
+def prompt_blocks(prompts: list[tuple[str, str]], level: str) -> list[str]:
+    out = []
+    for label, text in prompts:
+        out += [f"{level} Prompt: {label}", "", "````text", text.strip(), "````", ""]
+    return out
+
+
+def review_body(data: dict | None, raw: str) -> list[str]:
+    if data is None:
+        return ["Reviewer output did not match the schema (status: parse_failed). Raw output:",
+                "", "````text", raw.strip(), "````", ""]
+    return [render_review(data)]
+
+
+# ---------- commands ----------
+
+def new_review(args) -> int:
+    root = find_project_root(Path.cwd())
+    if not NAME_RE.match(args.name):
+        raise ReviewError(EXIT_USAGE, "--name must be lowercase words joined by '-', e.g. lr-sweep-plan")
+    if not args.question.strip():
+        raise ReviewError(EXIT_USAGE, "--question must not be empty")
+    arts = resolve_artifacts(root, args.artifact)
+    md_path = root / "reviews" / f"{_dt.date.today().isoformat()}_{args.name}.md"
+    json_path = md_path.with_suffix(".json")
+    if md_path.exists() or json_path.exists():
+        raise ReviewError(EXIT_USAGE, f"reviews/{md_path.name} already exists; choose another --name or use --resume")
+
+    prompts, raw, session, approach = run_stages(args, root, arts)
+
+    meta = {"date": now_str(), "reviewer": args.reviewer, "session": session,
+            "commit": git_state(root), "artifacts": arts, "question": args.question,
+            "blind_first": bool(args.blind_first), "status": "ok"}
+    try:
+        data = parse_review(raw)
+    except ValueError as exc:
+        data = None
+        meta["status"] = "parse_failed"
+        print(f"review.py: reviewer output did not match the schema: {exc}", file=sys.stderr)
+    if data is not None and approach and not data["independent_approach"].strip():
+        data["independent_approach"] = approach
+
+    parts = [f"# Review: {args.name}", "", header_block(meta), "", "## Prompt", ""]
+    parts += prompt_blocks(prompts, "###")
+    parts += ["## Review", ""] + review_body(data, raw)
+    if data is not None:
+        parts += ["## Author response", "",
+                  "<!-- For each finding: accept | reject — reason — action taken. -->", ""]
+        parts += [f"- {f['id']}: " for f in data["findings"]] + [""]
+    md_path.parent.mkdir(exist_ok=True)
+    md_path.write_text("\n".join(parts))
+    json_path.write_text(json.dumps({"meta": meta, "review": data,
+                                     "raw": raw if data is None else None,
+                                     "rereviews": []}, indent=2) + "\n")
+    print(f"wrote reviews/{md_path.name}")
+    return EXIT_PARSE if data is None else 0
+
+
+def run_stages(args, root: Path, arts: list[str]) -> tuple[list[tuple[str, str]], str, str, str]:
+    """Run the reviewer; returns (prompts, raw_reply, session_id, independent_approach)."""
+    prompt = render_template("review.md", QUESTION=args.question, ARTIFACTS=format_artifacts(arts))
+    raw, session = run_reviewer(args.reviewer, root, prompt, args.timeout)
+    return [("review", prompt)], raw, session, ""
+
+
+def resume_review(args) -> int:
+    raise ReviewError(EXIT_USAGE, "--resume is not implemented yet")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="review.py",
+                                 description="Independent cross-model review. See REVIEWER.md.")
+    ap.add_argument("--reviewer", choices=["codex", "claude"], help="model CLI that reviews")
+    ap.add_argument("--name", help="record name: lowercase words joined by '-'")
+    ap.add_argument("--artifact", action="append", default=[], help="file to review (repeatable)")
+    ap.add_argument("--question", help="what to review; never the expected answer")
+    ap.add_argument("--blind-first", action="store_true",
+                    help="reviewer drafts its own approach before seeing the artifacts")
+    ap.add_argument("--resume", metavar="RECORD", help="re-review: path to an existing reviews/*.md")
+    ap.add_argument("--timeout", type=float, default=15.0, metavar="MIN",
+                    help="minutes per reviewer call (default 15)")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.resume:
+            if args.blind_first or args.name:
+                raise ReviewError(EXIT_USAGE, "--resume cannot be combined with --blind-first or --name")
+            return resume_review(args)
+        missing = [flag for flag, val in (("--reviewer", args.reviewer), ("--name", args.name),
+                                          ("--artifact", args.artifact), ("--question", args.question))
+                   if not val]
+        if missing:
+            raise ReviewError(EXIT_USAGE, "missing required: " + ", ".join(missing))
+        return new_review(args)
+    except ReviewError as exc:
+        print(f"review.py: {exc}", file=sys.stderr)
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
