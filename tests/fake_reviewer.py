@@ -16,6 +16,8 @@ Env:
   FAKE_STRUCTURED  if set, claude replies via "structured_output" instead of "result"
   FAKE_NO_MODEL    if set, no model is reported (codex event / claude modelUsage)
   FAKE_NO_SESSION  if set, no session id is reported (codex thread_id / claude session_id)
+  FAKE_SESSION_SEQ comma-separated session ids, one per call (the last repeats); replaces
+                   "fake-thread-1" / "fake-session-1" in the codex thread_id / claude session_id
 """
 import json
 import os
@@ -31,7 +33,12 @@ def next_output():
     counter = Path(str(path) + ".count")
     n = int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
     counter.write_text(str(n + 1), encoding="utf-8")
-    return outputs[min(n, len(outputs) - 1)]
+    return outputs[min(n, len(outputs) - 1)], n
+
+
+def session_id(default, n):
+    ids = os.environ.get("FAKE_SESSION_SEQ", "").split(",") if os.environ.get("FAKE_SESSION_SEQ") else []
+    return ids[min(n, len(ids) - 1)] if ids else default
 
 
 def main():
@@ -58,19 +65,19 @@ def main():
             Path(os.environ["FAKE_PIDFILE"]).write_text(str(child.pid), encoding="utf-8")
         time.sleep(10)
         return 0
-    reply = next_output()
+    reply, n = next_output()
     with_model = not os.environ.get("FAKE_NO_MODEL")
     if argv and argv[0] == "exec":  # codex
         Path(argv[argv.index("-o") + 1]).write_text(reply, encoding="utf-8")
         if not os.environ.get("FAKE_NO_SESSION"):
-            print(json.dumps({"type": "thread.started", "thread_id": "fake-thread-1"}))
+            print(json.dumps({"type": "thread.started", "thread_id": session_id("fake-thread-1", n)}))
         if with_model:
             print(json.dumps({"type": "session.configured", "model": "fake-codex-model"}))
         print(json.dumps({"type": "turn.completed"}))
     else:  # claude
         obj = {"type": "result", "is_error": False, "result": reply}
         if not os.environ.get("FAKE_NO_SESSION"):
-            obj["session_id"] = "fake-session-1"
+            obj["session_id"] = session_id("fake-session-1", n)
         if with_model:
             obj["modelUsage"] = {"fake-claude-model": {}}
         if os.environ.get("FAKE_STRUCTURED"):

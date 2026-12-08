@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import signal
@@ -6,6 +7,7 @@ import sys
 import time
 import unittest
 from datetime import date
+from unittest import mock
 
 from helpers import REVIEW, ReviewCase, review_json
 
@@ -31,6 +33,13 @@ def kill_quietly(pid):
         os.kill(pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+
+
+def load_review_module():
+    spec = importlib.util.spec_from_file_location("review_under_test", REVIEW)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class SingleStageTest(ReviewCase):
@@ -241,6 +250,17 @@ class ErrorTest(ReviewCase):
         self.assertEqual(r.returncode, 4)
         self.assertEqual(self.records(), [])
 
+    def test_timeout_leaves_no_resource_warnings(self):
+        for mode in ("sleep", "sleep_child"):
+            with self.subTest(mode=mode):
+                r = self.run_review(*BASIC, "--timeout", "0.03", FAKE_MODE=mode, PYTHONWARNINGS="error",
+                                    FAKE_PIDFILE=str(self.tmp / f"{mode}.pid"))
+                self.assertEqual(r.returncode, 4, r.stderr)
+                self.assertNotIn("ResourceWarning", r.stderr)
+                pidfile = self.tmp / f"{mode}.pid"
+                if pidfile.exists():
+                    kill_quietly(int(pidfile.read_text(encoding="utf-8")))
+
     def test_timeout_kills_the_whole_process_group(self):
         pidfile = self.tmp / "child.pid"
         r = self.run_review(*BASIC, "--timeout", "0.03", FAKE_MODE="sleep_child",
@@ -269,7 +289,8 @@ class ErrorTest(ReviewCase):
 
     def test_interrupt_kills_the_whole_process_group(self):
         pidfile = self.tmp / "child.pid"
-        proc = self.start_review(*BASIC, FAKE_MODE="sleep_child", FAKE_PIDFILE=str(pidfile))
+        proc = self.start_review(*BASIC, FAKE_MODE="sleep_child", FAKE_PIDFILE=str(pidfile),
+                                 PYTHONWARNINGS="error")
         child = None
         try:
             for _ in range(100):
@@ -281,8 +302,10 @@ class ErrorTest(ReviewCase):
             child = int(pidfile.read_text(encoding="utf-8"))
             proc.send_signal(signal.SIGINT)
             _, err = proc.communicate(timeout=15)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("KeyboardInterrupt", err)
+            self.assertEqual(proc.returncode, 130)
+            self.assertIn("review.py: interrupted", err)
+            self.assertNotIn("Traceback", err)
+            self.assertNotIn("ResourceWarning", err)
             self.assertTrue(wait_gone(child), "grandchild of the reviewer CLI survived Ctrl-C")
             self.assertEqual(self.records(), [])
         finally:
@@ -291,6 +314,41 @@ class ErrorTest(ReviewCase):
                 proc.communicate()
             if child is not None:
                 kill_quietly(child)
+
+
+class KillAndReapTest(unittest.TestCase):
+    @staticmethod
+    def spawn(code="pass"):
+        return subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True)
+
+    def test_killpg_errors_are_ignored(self):
+        # macOS raises PermissionError for a group whose only member is an unreaped zombie
+        review = load_review_module()
+        for exc in (ProcessLookupError, PermissionError):
+            with self.subTest(exc=exc.__name__):
+                proc = self.spawn()
+                with mock.patch.object(review.os, "killpg", side_effect=exc):
+                    review.kill_and_reap(proc)
+                self.assertIsNotNone(proc.returncode)
+
+    def test_pipes_are_closed_after_reaping(self):
+        review = load_review_module()
+        proc = self.spawn("import time; time.sleep(30)")
+        review.kill_and_reap(proc)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            self.assertTrue(pipe.closed)
+
+    def test_close_errors_on_a_dead_pipe_are_ignored(self):
+        review = load_review_module()
+        proc = self.spawn()
+        proc.wait()
+        proc.stdin.write("unflushed text")  # closing flushes it into a pipe nobody reads: EPIPE
+        review.kill_and_reap(proc)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            self.assertTrue(pipe.closed)
 
 
 if __name__ == "__main__":

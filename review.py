@@ -177,10 +177,17 @@ def kill_and_reap(proc: subprocess.Popen) -> None:
     """SIGKILL the reviewer CLI's whole process group, then reap the CLI itself."""
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # Already gone; macOS raises PermissionError for a group whose only member is an unreaped zombie.
         pass
     # wait(), not communicate(): a descendant that left the group may still hold the pipes.
     proc.wait()
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+        if pipe is not None and not pipe.closed:
+            try:
+                pipe.close()
+            except (OSError, ValueError):  # e.g. EPIPE while flushing to the dead CLI
+                pass
 
 
 def run_reviewer(reviewer: str, root: Path, prompt: str, timeout_min: float,
@@ -312,11 +319,21 @@ def prompt_blocks(prompts: list[tuple[str, str]], level: str) -> list[str]:
     return out
 
 
-def review_body(data: dict | None, raw: str) -> list[str]:
+def review_body(data: dict | None, raw: str, approach: str = "") -> list[str]:
     if data is None:
-        return ["Reviewer output did not match the schema (status: parse_failed). Raw output:",
-                "", "````text", raw.strip(), "````", ""]
+        lines = []
+        if approach:  # blind-first stage 1 succeeded even though the final reply did not parse
+            lines += ["### Independent approach (blind-first)", "", approach, ""]
+        return lines + ["Reviewer output did not match the schema (status: parse_failed). Raw output:",
+                        "", "````text", raw.strip(), "````", ""]
     return [render_review(data)]
+
+
+AUTHOR_COMMENT = "<!-- For each finding: accept | reject — reason — action taken. -->"
+
+
+def author_response_stub(findings: list[dict], heading: str = "## Author response") -> list[str]:
+    return [heading, "", AUTHOR_COMMENT, ""] + [f"- {f['id']}: " for f in findings] + [""]
 
 
 # ---------- commands ----------
@@ -345,20 +362,22 @@ def new_review(args) -> int:
         data = None
         meta["status"] = "parse_failed"
         print(f"review.py: reviewer output did not match the schema: {exc}", file=sys.stderr)
-    if data is not None and approach and not data["independent_approach"].strip():
+    # The reviewer's own approach from call 1 (before it saw the artifacts) always wins over
+    # whatever stage 2 repeats; it is also kept when stage 2 did not parse.
+    approach = approach.strip()
+    if data is not None and approach:
         data["independent_approach"] = approach
 
     parts = [f"# Review: {args.name}", "", header_block(meta), "", "## Prompt", ""]
     parts += prompt_blocks(prompts, "###")
-    parts += ["## Review", ""] + review_body(data, raw)
+    parts += ["## Review", ""] + review_body(data, raw, approach)
     if data is not None:
-        parts += ["## Author response", "",
-                  "<!-- For each finding: accept | reject — reason — action taken. -->", ""]
-        parts += [f"- {f['id']}: " for f in data["findings"]] + [""]
+        parts += author_response_stub(data["findings"])
     md_path.parent.mkdir(exist_ok=True)
     md_path.write_text("\n".join(parts), encoding="utf-8")
     json_path.write_text(json.dumps({"meta": meta, "review": data,
                                      "raw": raw if data is None else None,
+                                     "independent_approach": approach,
                                      "rereviews": []}, indent=2) + "\n", encoding="utf-8")
     print(f"wrote reviews/{md_path.name}")
     return EXIT_PARSE if data is None else 0
@@ -395,9 +414,30 @@ def record_field(text: str, key: str, last: bool = False) -> str | None:
     return (matches[-1] if last else matches[0]).strip()
 
 
-def record_section(text: str, heading: str) -> str:
-    m = re.search(rf"^{re.escape(heading)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
-    return m.group(1).strip() if m else ""
+def record_section(text: str, heading: str, last: bool = False) -> str:
+    """Body of the `## ` section whose heading line starts with `heading` (first such section, or the last)."""
+    bodies = re.findall(rf"^{re.escape(heading)}[^\n]*(?:\n|\Z)(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if not bodies:
+        return ""
+    return (bodies[-1] if last else bodies[0]).strip()
+
+
+def latest_author_response(text: str) -> str:
+    """The newest `## Author response...` section; "" if the author has not answered anything in it."""
+    body = record_section(text, "## Author response", last=True)
+    answered = re.sub(r"<!--.*?-->", "", body, flags=re.S)  # the template comment
+    answered = re.sub(r"^[ \t]*-[ \t]+[^\n:]+:[ \t]*$", "", answered, flags=re.M)  # empty `- F1: ` stubs
+    return body if answered.strip() else ""
+
+
+def load_sidecar(json_path: Path) -> dict:
+    try:
+        record = json.loads(json_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ReviewError(EXIT_USAGE, f"cannot use {json_path.name}: {exc}; restore it before resuming")
+    if not isinstance(record, dict) or not isinstance(record.get("rereviews"), list):
+        raise ReviewError(EXIT_USAGE, f"{json_path.name} has no 'rereviews' list; restore it before resuming")
+    return record
 
 
 def resume_review(args) -> int:
@@ -415,11 +455,15 @@ def resume_review(args) -> int:
         raise ReviewError(EXIT_USAGE, f"record was made by {reviewer}; resume must use the same reviewer")
     if not session or session == "unknown":
         raise ReviewError(EXIT_USAGE, f"{md_path.name} has no resumable session id")
+    # Everything that can fail is checked before the reviewer is called, so a failed resume appends nothing.
+    json_path = md_path.with_suffix(".json")
+    record = load_sidecar(json_path)
     if args.artifact:
-        arts = resolve_artifacts(root, args.artifact)
-    else:
-        arts = re.findall(r"`([^`]+)`", record_field(text, "Artifacts") or "")
-    response = record_section(text, "## Author response") or "(no author response recorded)"
+        arts = resolve_artifacts(root, args.artifact)  # paths as typed, relative to the cwd
+    else:  # recorded paths are relative to the project root, wherever we run from
+        recorded = re.findall(r"`([^`]+)`", record_field(text, "Artifacts") or "")
+        arts = resolve_artifacts(root, [str(root / a) for a in recorded])
+    response = latest_author_response(text) or "(no author response recorded)"
 
     prompt = render_template("rereview.md", ARTIFACTS=format_artifacts(arts), AUTHOR_RESPONSE=response)
     info: dict = {}
@@ -433,16 +477,16 @@ def resume_review(args) -> int:
         meta["status"] = "parse_failed"
         print(f"review.py: reviewer output did not match the schema: {exc}", file=sys.stderr)
 
+    round_no = len(record["rereviews"]) + 2  # round 1 is the original review
     parts = ["", f"## Re-review — {meta['date']}", "", header_block(meta), ""]
     parts += prompt_blocks([("re-review", prompt)], "###")
     parts += review_body(data, raw)
+    if data is not None and data["findings"]:
+        parts += author_response_stub(data["findings"], f"## Author response (round {round_no})")
     with md_path.open("a", encoding="utf-8") as fh:
         fh.write("\n".join(parts))
 
-    json_path = md_path.with_suffix(".json")
-    record = json.loads(json_path.read_text(encoding="utf-8")) if json_path.exists() else {"rereviews": []}
-    record.setdefault("rereviews", []).append({"meta": meta, "review": data,
-                                               "raw": raw if data is None else None})
+    record["rereviews"].append({"meta": meta, "review": data, "raw": raw if data is None else None})
     json_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(f"appended re-review to {md_path.name}")
     return EXIT_PARSE if data is None else 0
@@ -479,6 +523,9 @@ def main(argv: list[str] | None = None) -> int:
     except ReviewError as exc:
         print(f"review.py: {exc}", file=sys.stderr)
         return exc.code
+    except KeyboardInterrupt:  # run_reviewer has already killed the CLI's process group
+        print("review.py: interrupted", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

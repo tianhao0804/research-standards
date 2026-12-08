@@ -56,10 +56,10 @@ class ReviewCase(unittest.TestCase):
         env.update(extra_env)
         return env
 
-    def run_review(self, *args, **extra_env):
+    def run_review(self, *args, cwd=None, **extra_env):
         return subprocess.run([sys.executable, str(REVIEW), *args], capture_output=True,
                               text=True, encoding="utf-8", env=self.review_env(**extra_env),
-                              cwd=str(self.proj))
+                              cwd=str(cwd or self.proj))
 
     def start_review(self, *args, **extra_env):
         """Like run_review, but returns the running Popen (stdout/stderr piped)."""
