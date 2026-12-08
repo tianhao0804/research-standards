@@ -51,8 +51,10 @@ class ReviewCase(unittest.TestCase):
             counter.unlink()
 
     def review_env(self, **extra_env):
+        # CODEX_HOME points at an empty directory so the tests never read the developer's real codex config.
         env = dict(os.environ, REVIEW_CMD_CODEX=str(FAKE), REVIEW_CMD_CLAUDE=str(FAKE),
-                   FAKE_LOG=str(self.log), FAKE_OUTPUTS=str(self.outputs))
+                   FAKE_LOG=str(self.log), FAKE_OUTPUTS=str(self.outputs),
+                   CODEX_HOME=str(self.tmp / "codex-home"))
         env.update(extra_env)
         return env
 

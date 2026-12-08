@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Independent cross-model review of research artifacts. See REVIEWER.md."""
-from __future__ import annotations
-
 import argparse
+import contextlib
 import datetime as _dt
 import json
 import os
@@ -12,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import List, Optional, Tuple
 
 HERE = Path(__file__).resolve().parent
 TEMPLATES = HERE / "templates" / "review"
@@ -24,6 +24,7 @@ FINDING_KEYS = ("id", "severity", "location", "claim", "evidence", "suggestion",
 READ_ONLY_TOOLS = "Read,Grep,Glob"
 
 EXIT_USAGE, EXIT_NOT_FOUND, EXIT_TIMEOUT, EXIT_FAILED, EXIT_PARSE = 2, 3, 4, 5, 6
+EXIT_INTERRUPTED = 130  # Ctrl-C; SIGTERM/SIGHUP exit 128 + signal number
 
 
 class ReviewError(Exception):
@@ -35,24 +36,45 @@ class ReviewError(Exception):
 # ---------- project context ----------
 
 def find_project_root(start: Path) -> Path:
+    """Nearest directory with AGENTS.md and (_standards or .git); else the nearest with AGENTS.md."""
     cur = start.resolve()
-    for p in [cur, *cur.parents]:
-        if (p / "AGENTS.md").is_file():
+    nearest = None
+    for p in [cur] + list(cur.parents):
+        if not (p / "AGENTS.md").is_file():
+            continue
+        if os.path.lexists(str(p / "_standards")) or os.path.lexists(str(p / ".git")):
             return p
-    raise ReviewError(EXIT_USAGE, "no AGENTS.md found here or in any parent; run from inside a project")
+        nearest = nearest or p
+    if nearest is None:
+        raise ReviewError(EXIT_USAGE, "no AGENTS.md found here or in any parent; run from inside a project")
+    return nearest
 
 
-def resolve_artifacts(root: Path, paths: list[str]) -> list[str]:
+def relative_to_root(root: Path, full: str) -> Optional[str]:
+    """`full` (absolute, normalized) as a posix path under `root`, or None if it lies outside.
+
+    Containment is lexical, so a symlink inside the project that points to scratch storage still
+    counts as inside. The second candidate resolves only the directory part, so an absolute path
+    written through a symlinked alias of the project is accepted too.
+    """
+    for cand in (full, os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))):
+        try:
+            return Path(cand).relative_to(root).as_posix()
+        except ValueError:
+            pass
+    return None
+
+
+def resolve_artifacts(root: Path, paths: List[str]) -> List[str]:
     out = []
     for p in paths:
-        full = Path(p) if Path(p).is_absolute() else Path.cwd() / p
-        full = full.resolve()
-        if not full.exists():
+        full = os.path.abspath(os.path.join(os.getcwd(), p))
+        if not os.path.exists(full):
             raise ReviewError(EXIT_USAGE, f"artifact not found: {p}")
-        try:
-            out.append(full.relative_to(root).as_posix())
-        except ValueError:
+        rel = relative_to_root(root, full)
+        if rel is None:
             raise ReviewError(EXIT_USAGE, f"artifact outside project root: {p}")
+        out.append(rel)
     return out
 
 
@@ -84,7 +106,7 @@ def render_template(name: str, **values: str) -> str:
     return text.strip() + "\n"
 
 
-def format_artifacts(arts: list[str]) -> str:
+def format_artifacts(arts: List[str]) -> str:
     return "\n".join(f"- {a}" for a in arts)
 
 
@@ -94,7 +116,7 @@ def reviewer_bin(reviewer: str) -> str:
     return os.environ.get(f"REVIEW_CMD_{reviewer.upper()}", reviewer)
 
 
-def build_command(reviewer: str, root: Path, out_file: Path, session: str | None) -> list[str]:
+def build_command(reviewer: str, root: Path, out_file: Path, session: Optional[str]) -> List[str]:
     if reviewer == "codex":
         cmd = [reviewer_bin("codex"), "exec"]
         if session:
@@ -107,7 +129,8 @@ def build_command(reviewer: str, root: Path, out_file: Path, session: str | None
         return cmd + ["-"]
     cmd = [reviewer_bin("claude"), "-p", "--output-format", "json",
            "--json-schema", SCHEMA_PATH.read_text(encoding="utf-8"),
-           "--tools", READ_ONLY_TOOLS, "--allowedTools", READ_ONLY_TOOLS]
+           "--tools", READ_ONLY_TOOLS, "--allowedTools", READ_ONLY_TOOLS,
+           "--strict-mcp-config"]
     if session:
         cmd += ["--resume", session]
     return cmd
@@ -126,7 +149,7 @@ def codex_session_id(stdout: str) -> str:
     return "unknown"
 
 
-def claude_result(stdout: str) -> dict | None:
+def claude_result(stdout: str) -> Optional[dict]:
     """The result object of `claude -p --output-format json` (a dict, or a list of events)."""
     try:
         obj = json.loads(stdout)
@@ -137,7 +160,7 @@ def claude_result(stdout: str) -> dict | None:
     return obj if isinstance(obj, dict) else None
 
 
-def claude_payload(stdout: str) -> tuple[str, str]:
+def claude_payload(stdout: str) -> Tuple[str, str]:
     obj = claude_result(stdout)
     if obj is None:
         return stdout, "unknown"
@@ -150,6 +173,24 @@ def claude_payload(stdout: str) -> tuple[str, str]:
 
 
 CODEX_DEFAULT_MODEL = "codex default (from ~/.codex/config.toml)"
+TOML_MODEL_RE = re.compile(r"""^\s*model\s*=\s*(?:"([^"]+)"|'([^']+)')""")
+
+
+def codex_config_model() -> Optional[str]:
+    """Top-level `model = "..."` of $CODEX_HOME/config.toml (default ~/.codex), or None."""
+    home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+    try:
+        with open(os.path.join(home, "config.toml"), encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        if line.lstrip().startswith("["):  # first [table]: the rest is not top level
+            break
+        m = TOML_MODEL_RE.match(line)
+        if m:
+            return m.group(1) or m.group(2)
+    return None
 
 
 def reviewer_model(reviewer: str, stdout: str) -> str:
@@ -170,7 +211,34 @@ def reviewer_model(reviewer: str, stdout: str) -> str:
         for cand in [ev] + [ev[k] for k in ("item", "msg", "payload") if isinstance(ev.get(k), dict)]:
             if isinstance(cand.get("model"), str) and cand["model"]:
                 return cand["model"]
-    return CODEX_DEFAULT_MODEL
+    configured = codex_config_model()
+    return f"{configured} (from config)" if configured else CODEX_DEFAULT_MODEL
+
+
+class Terminated(BaseException):
+    """SIGTERM/SIGHUP arrived while a reviewer CLI was running."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+@contextlib.contextmanager
+def terminate_on_signals():
+    """Turn SIGTERM/SIGHUP into `Terminated`, so the caller can kill the reviewer CLI before exiting."""
+    signums = (signal.SIGTERM, signal.SIGHUP)
+
+    def handler(signum, frame):
+        for s in signums:  # a second signal must not interrupt the cleanup
+            signal.signal(s, signal.SIG_IGN)
+        raise Terminated(signum)
+
+    previous = [(s, signal.signal(s, handler)) for s in signums]
+    try:
+        yield
+    finally:
+        for s, old in previous:
+            signal.signal(s, old)
 
 
 def kill_and_reap(proc: subprocess.Popen) -> None:
@@ -191,12 +259,12 @@ def kill_and_reap(proc: subprocess.Popen) -> None:
 
 
 def run_reviewer(reviewer: str, root: Path, prompt: str, timeout_min: float,
-                 session: str | None = None, info: dict | None = None) -> tuple[str, str]:
+                 session: Optional[str] = None, info: Optional[dict] = None) -> Tuple[str, str]:
     """Run one reviewer call; returns (raw_reply, session_id).
 
     If `info` is given, `info["model"]` is set to the model that answered.
     """
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory() as td, terminate_on_signals():
         out_file = Path(td) / "last_message.txt"
         cmd = build_command(reviewer, root, out_file, session)
         try:
@@ -213,7 +281,7 @@ def run_reviewer(reviewer: str, root: Path, prompt: str, timeout_min: float,
         except subprocess.TimeoutExpired:
             kill_and_reap(proc)
             raise ReviewError(EXIT_TIMEOUT, f"{reviewer} timed out after {timeout_min:g} min")
-        except BaseException:  # e.g. KeyboardInterrupt: never leave the CLI's process group running
+        except BaseException:  # Ctrl-C, SIGTERM/SIGHUP: never leave the CLI's process group running
             kill_and_reap(proc)
             raise
         if proc.returncode != 0:
@@ -235,7 +303,7 @@ def run_reviewer(reviewer: str, root: Path, prompt: str, timeout_min: float,
 
 # ---------- parsing and rendering ----------
 
-def validate_review(d) -> list[str]:
+def validate_review(d) -> List[str]:
     if not isinstance(d, dict):
         return ["top level is not an object"]
     problems = []
@@ -312,14 +380,14 @@ def header_block(meta: dict) -> str:
     return "\n".join(rows)
 
 
-def prompt_blocks(prompts: list[tuple[str, str]], level: str) -> list[str]:
+def prompt_blocks(prompts: List[Tuple[str, str]], level: str) -> List[str]:
     out = []
     for label, text in prompts:
         out += [f"{level} Prompt: {label}", "", "````text", text.strip(), "````", ""]
     return out
 
 
-def review_body(data: dict | None, raw: str, approach: str = "") -> list[str]:
+def review_body(data: Optional[dict], raw: str, approach: str = "") -> List[str]:
     if data is None:
         lines = []
         if approach:  # blind-first stage 1 succeeded even though the final reply did not parse
@@ -329,10 +397,22 @@ def review_body(data: dict | None, raw: str, approach: str = "") -> list[str]:
     return [render_review(data)]
 
 
+def record_write_error(raw: str, exc: OSError) -> ReviewError:
+    """The reviewer already answered, so keep its raw reply in a temp file when the record cannot be written."""
+    try:
+        fd, path = tempfile.mkstemp(prefix="review-raw-", suffix=".txt")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+    except OSError as exc2:
+        return ReviewError(EXIT_FAILED, f"could not write the review record: {exc}\n"
+                                        f"the raw reply could not be saved either: {exc2}")
+    return ReviewError(EXIT_FAILED, f"could not write the review record: {exc}\nraw reply saved to {path}")
+
+
 AUTHOR_COMMENT = "<!-- For each finding: accept | reject — reason — action taken. -->"
 
 
-def author_response_stub(findings: list[dict], heading: str = "## Author response") -> list[str]:
+def author_response_stub(findings: List[dict], heading: str = "## Author response") -> List[str]:
     return [heading, "", AUTHOR_COMMENT, ""] + [f"- {f['id']}: " for f in findings] + [""]
 
 
@@ -373,18 +453,21 @@ def new_review(args) -> int:
     parts += ["## Review", ""] + review_body(data, raw, approach)
     if data is not None:
         parts += author_response_stub(data["findings"])
-    md_path.parent.mkdir(exist_ok=True)
-    md_path.write_text("\n".join(parts), encoding="utf-8")
-    json_path.write_text(json.dumps({"meta": meta, "review": data,
-                                     "raw": raw if data is None else None,
-                                     "independent_approach": approach,
-                                     "rereviews": []}, indent=2) + "\n", encoding="utf-8")
+    try:
+        md_path.parent.mkdir(exist_ok=True)
+        md_path.write_text("\n".join(parts), encoding="utf-8")
+        json_path.write_text(json.dumps({"meta": meta, "review": data,
+                                         "raw": raw if data is None else None,
+                                         "independent_approach": approach,
+                                         "rereviews": []}, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise record_write_error(raw, exc)
     print(f"wrote reviews/{md_path.name}")
     return EXIT_PARSE if data is None else 0
 
 
-def run_stages(args, root: Path, arts: list[str],
-               info: dict | None = None) -> tuple[list[tuple[str, str]], str, str, str]:
+def run_stages(args, root: Path, arts: List[str],
+               info: Optional[dict] = None) -> Tuple[List[Tuple[str, str]], str, str, str]:
     """Run the reviewer; returns (prompts, raw_reply, session_id, independent_approach).
 
     `info` is passed through to every run_reviewer call (it receives info["model"]).
@@ -407,7 +490,7 @@ def run_stages(args, root: Path, arts: list[str],
     return [("stage 1 (blind)", p1), ("stage 2 (artifacts)", p2)], raw, session, approach
 
 
-def record_field(text: str, key: str, last: bool = False) -> str | None:
+def record_field(text: str, key: str, last: bool = False) -> Optional[str]:
     matches = re.findall(rf"^- {re.escape(key)}: (.+)$", text, re.M)
     if not matches:
         return None
@@ -461,7 +544,9 @@ def resume_review(args) -> int:
     if args.artifact:
         arts = resolve_artifacts(root, args.artifact)  # paths as typed, relative to the cwd
     else:  # recorded paths are relative to the project root, wherever we run from
-        recorded = re.findall(r"`([^`]+)`", record_field(text, "Artifacts") or "")
+        recorded = re.findall(r"`([^`]+)`", record_field(text, "Artifacts", last=True) or "")
+        if not recorded:
+            raise ReviewError(EXIT_USAGE, f"cannot read artifacts from record {md_path.name}; pass --artifact")
         arts = resolve_artifacts(root, [str(root / a) for a in recorded])
     response = latest_author_response(text) or "(no author response recorded)"
 
@@ -483,11 +568,13 @@ def resume_review(args) -> int:
     parts += review_body(data, raw)
     if data is not None and data["findings"]:
         parts += author_response_stub(data["findings"], f"## Author response (round {round_no})")
-    with md_path.open("a", encoding="utf-8") as fh:
-        fh.write("\n".join(parts))
-
-    record["rereviews"].append({"meta": meta, "review": data, "raw": raw if data is None else None})
-    json_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    try:
+        with md_path.open("a", encoding="utf-8") as fh:
+            fh.write("\n".join(parts))
+        record["rereviews"].append({"meta": meta, "review": data, "raw": raw if data is None else None})
+        json_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise record_write_error(raw, exc)
     print(f"appended re-review to {md_path.name}")
     return EXIT_PARSE if data is None else 0
 
@@ -507,9 +594,15 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[List[str]] = None) -> int:
+    if sys.version_info < (3, 8):  # first, so an old interpreter gets a clear message
+        print(f"review.py: Python 3.8+ required (found {sys.version_info[0]}.{sys.version_info[1]}); "
+              "activate a newer environment", file=sys.stderr)
+        return EXIT_USAGE
     args = build_parser().parse_args(argv)
     try:
+        if not args.timeout > 0:
+            raise ReviewError(EXIT_USAGE, "--timeout must be greater than 0")
         if args.resume:
             if args.blind_first or args.name:
                 raise ReviewError(EXIT_USAGE, "--resume cannot be combined with --blind-first or --name")
@@ -525,7 +618,10 @@ def main(argv: list[str] | None = None) -> int:
         return exc.code
     except KeyboardInterrupt:  # run_reviewer has already killed the CLI's process group
         print("review.py: interrupted", file=sys.stderr)
-        return 130
+        return EXIT_INTERRUPTED
+    except Terminated as exc:  # run_reviewer has already killed the CLI's process group
+        print(f"review.py: terminated by signal {signal.Signals(exc.signum).name}", file=sys.stderr)
+        return 128 + exc.signum
 
 
 if __name__ == "__main__":
