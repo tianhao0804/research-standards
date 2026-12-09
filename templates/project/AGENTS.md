@@ -1,6 +1,6 @@
 # {{PROJECT_NAME}}
 
-> **Agents:** first read and follow `_standards/AGENTS.md` (general rules shared by all projects). This file holds project-specific facts only. If `_standards/` is missing, ask the user to run `~/research-standards/init.sh --link` in the project root.
+> **Agents:** first read and follow `_standards/AGENTS.md` (general rules shared by all projects). This file holds project-specific facts only. If `_standards/` is missing, ask the user to restore it in the project root: `git clone https://github.com/tianhao0804/research-standards.git _standards`, or `~/research-standards/init.sh --link` if this machine uses a shared copy.
 
 ## Goal
 <!-- One paragraph: the research question and what success looks like. -->

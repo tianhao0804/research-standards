@@ -1,6 +1,6 @@
 # Research standards — agent rules
 
-These rules apply to every project that links this repository as `_standards/`. The project's own root `AGENTS.md` holds project-specific facts and wins where it is more specific — except the **Ask the user first** list below, which a project file can extend but never relax.
+These rules apply to every project that has this repository at `_standards/` (a local clone or a symlink). The project's own root `AGENTS.md` holds project-specific facts and wins where it is more specific — except the **Ask the user first** list below, which a project file can extend but never relax.
 
 ## Read order
 1. The project's root `AGENTS.md` (goal, phase, key files, machines, environments, how to run).

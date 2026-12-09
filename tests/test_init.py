@@ -97,6 +97,29 @@ class InitTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(os.readlink(p / "_standards"), str(self.std_home))
 
+    def test_local_clone_mode(self):
+        p = self.tmp / "proj"
+        p.mkdir()
+        shutil.copytree(REPO, p / "_standards",
+                        ignore=shutil.ignore_patterns(".git", ".superpowers", "__pycache__"))
+        env = dict(self.env, RESEARCH_STANDARDS_HOME=str(self.tmp / "no-shared-copy"))
+        r = subprocess.run(["bash", str(p / "_standards" / "init.sh"), "."], capture_output=True,
+                           text=True, env=env, cwd=str(p))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((p / "_standards").is_symlink())
+        self.assertIn("skipped  _standards (local copy)", r.stdout)
+        self.assertIn("git -C _standards pull", r.stdout)
+        self.assertNotIn("approve external imports", r.stdout)
+        self.assertIn("# proj", (p / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertIn("_standards", (p / ".gitignore").read_text(encoding="utf-8").splitlines())
+        out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+                             capture_output=True, text=True, cwd=str(p)).stdout
+        self.assertNotIn("_standards", out)
+        rerun = subprocess.run(["bash", str(p / "_standards" / "init.sh"), "--link"], capture_output=True,
+                               text=True, env=env, cwd=str(p))
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertFalse((p / "_standards").is_symlink())
+
     def test_missing_standards_home_fails(self):
         env = dict(self.env, RESEARCH_STANDARDS_HOME=str(self.tmp / "nope"))
         r = self.run_init("proj", env=env)

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Scaffold a research project, or (re)create its _standards link.
+# _standards may also be a local clone of this repository (then no link is made).
 # See README.md. Never overwrites existing files.
 set -euo pipefail
 
@@ -37,8 +38,6 @@ elif [ -z "$dir" ]; then
   usage >&2; exit 2
 fi
 
-[ -d "$STD_HOME" ] || die "standards not found at $STD_HOME (clone or symlink research-standards there first)"
-
 mkdir -p "$dir"
 dir="$(cd "$dir" && pwd)"
 name="${name:-$(basename "$dir")}"
@@ -56,14 +55,20 @@ install_file() {  # $1 = template path under templates/project, $2 = destination
 }
 
 link="$dir/_standards"
-if [ -L "$link" ]; then
+local_copy=0
+if [ -d "$link" ] && [ ! -L "$link" ] && [ -f "$link/init.sh" ] && [ -f "$link/AGENTS.md" ]; then
+  local_copy=1
+  skipped+=("_standards (local copy)")
+elif [ ! -d "$STD_HOME" ]; then
+  die "standards not found at $STD_HOME (clone or symlink research-standards there, or clone it into $link)"
+elif [ -L "$link" ]; then
   if [ "$(readlink "$link")" = "$STD_HOME" ]; then
     skipped+=("_standards")
   else
     rm "$link"; ln -s "$STD_HOME" "$link"; created+=("_standards (relinked)")
   fi
 elif [ -e "$link" ]; then
-  die "$link exists and is not a symlink; refusing to touch it"
+  die "$link exists and is not a symlink or a research-standards clone; refusing to touch it"
 else
   ln -s "$STD_HOME" "$link"; created+=("_standards")
 fi
@@ -75,7 +80,7 @@ install_file gitignore .gitignore
 install_file notes/decisions.md notes/decisions.md
 
 if ! grep -qxF '_standards' "$dir/.gitignore"; then
-  printf '\n# research-standards link (machine-local)\n_standards\n' >> "$dir/.gitignore"
+  printf '\n# research-standards (link or local clone; not part of this project)\n_standards\n' >> "$dir/.gitignore"
   created+=(".gitignore: added _standards")
 fi
 
@@ -89,5 +94,9 @@ for f in ${created[@]+"${created[@]}"}; do echo "created  $f"; done
 for f in ${skipped[@]+"${skipped[@]}"}; do echo "skipped  $f"; done
 
 echo
-echo "Next: fill in AGENTS.md. Then run 'claude' once in this project and approve external imports,"
-echo "so CLAUDE.md can load _standards/AGENTS.md (it lives outside the project)."
+if [ "$local_copy" -eq 1 ]; then
+  echo "Next: fill in AGENTS.md. Update the standards later with: git -C _standards pull"
+else
+  echo "Next: fill in AGENTS.md. Then run 'claude' once in this project and approve external imports,"
+  echo "so CLAUDE.md can load _standards/AGENTS.md (it lives outside the project)."
+fi
