@@ -18,6 +18,10 @@ Shared conventions for research projects: agent instructions for Claude Code and
 Each project has `_standards/` at its root, in one of two ways. Both are gitignored by the project.
 
 ### A. Per-project clone (recommended)
+One line, in a new or existing project root:
+`git clone https://github.com/tianhao0804/research-standards.git _standards && _standards/init.sh .`
+
+Step by step:
 ```bash
 cd ~/projects/my-study
 git clone https://github.com/tianhao0804/research-standards.git _standards
