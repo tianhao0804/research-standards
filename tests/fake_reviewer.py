@@ -2,10 +2,12 @@
 """Stand-in for the codex / claude CLIs in tests.
 
 Env:
-  FAKE_LOG      file; one JSON line {"argv": [...], "prompt": "..."} is appended per call
+  FAKE_LOG      file; one JSON line {"argv": [...], "prompt": "...", "sighup_ignored": bool}
+                is appended per call
   FAKE_OUTPUTS  file with a JSON list of reply strings, consumed one per call
-  FAKE_MODE     ok (default) | fail | fail_stdout | claude_error | sleep | sleep_child
+  FAKE_MODE     ok (default) | slow | fail | fail_stdout | claude_error | sleep | sleep_child
                 | sleep_escaped
+                slow         sleep FAKE_SLEEP seconds (default 1.5), then reply normally
                 fail         stderr "Error: not logged in", exit 1
                 fail_stdout  stdout "Not logged in", exit 1 (claude reports errors on stdout)
                 claude_error claude-style is_error result on stdout, exit 0
@@ -21,6 +23,7 @@ Env:
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -46,8 +49,11 @@ def main():
     sys.stdin.reconfigure(encoding="utf-8")
     prompt = sys.stdin.read()
     with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"argv": argv, "prompt": prompt}) + "\n")
+        fh.write(json.dumps({"argv": argv, "prompt": prompt,
+                             "sighup_ignored": signal.getsignal(signal.SIGHUP) == signal.SIG_IGN}) + "\n")
     mode = os.environ.get("FAKE_MODE", "ok")
+    if mode == "slow":
+        time.sleep(float(os.environ.get("FAKE_SLEEP", "1.5")))
     if mode == "fail":
         print("Error: not logged in", file=sys.stderr)
         return 1

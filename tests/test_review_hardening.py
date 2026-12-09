@@ -21,9 +21,9 @@ NO_REVIEWS = "Do not read anything under reviews/; earlier review records are no
 
 
 class SignalTest(ReviewCase):
-    def signal_running_review(self, signum):
+    def signal_running_review(self, signum, ignore=()):
         pidfile = self.tmp / f"child-{int(signum)}.pid"  # one per subTest: a stale file would end the wait early
-        proc = self.start_review(*BASIC, FAKE_MODE="sleep_child", FAKE_PIDFILE=str(pidfile),
+        proc = self.start_review(*BASIC, ignore=ignore, FAKE_MODE="sleep_child", FAKE_PIDFILE=str(pidfile),
                                  PYTHONWARNINGS="error")
         child = None
         try:
@@ -54,6 +54,31 @@ class SignalTest(ReviewCase):
                 self.assertNotIn("Traceback", err)
                 self.assertNotIn("ResourceWarning", err)
                 self.assertEqual(self.records(), [])
+
+    def test_ignored_sighup_is_kept_so_a_nohup_review_survives_a_hangup(self):
+        proc = self.start_review(*BASIC, ignore=(signal.SIGHUP,), FAKE_MODE="slow", PYTHONWARNINGS="error")
+        try:
+            for _ in range(100):
+                if self.calls():
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("the reviewer CLI never started")
+            proc.send_signal(signal.SIGHUP)
+            _, err = proc.communicate(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(self.records(), [f"{TODAY}_plan-check.json", f"{TODAY}_plan-check.md"])
+        self.assertTrue(self.calls()[0]["sighup_ignored"], "the reviewer CLI should inherit the ignored SIGHUP")
+
+    def test_sigterm_is_still_handled_when_only_sighup_is_ignored(self):
+        returncode, err = self.signal_running_review(signal.SIGTERM, ignore=(signal.SIGHUP,))
+        self.assertEqual(returncode, 143, err)
+        self.assertIn("review.py: terminated by signal SIGTERM", err)
+        self.assertEqual(self.records(), [])
 
 
 class ReviewerPromptAndCommandTest(ReviewCase):
@@ -289,6 +314,46 @@ class RecordWriteFailureTest(ReviewCase):
         finally:
             md_path.chmod(0o644)
         self.assert_raw_saved(r, rawtmp, review_json())
+
+    def test_failed_json_write_leaves_no_md_so_the_name_can_be_reused(self):
+        reviews = self.proj / "reviews"
+        reviews.mkdir()
+        # A dangling symlink is not seen by the "already exists" check, but writing through it fails.
+        blocker = reviews / f"{TODAY}_plan-check.json"
+        blocker.symlink_to(self.tmp / "no-such-dir" / "x.json")
+        r, rawtmp = self.run_review_with_tmpdir(*BASIC)
+        self.assert_raw_saved(r, rawtmp, review_json())
+        self.assertEqual(self.records(), [blocker.name])
+        blocker.unlink()
+        self.assertEqual(self.run_review(*BASIC).returncode, 0)
+
+    def test_failed_json_write_on_resume_appends_nothing_to_the_md(self):
+        self.assertEqual(self.run_review(*BASIC).returncode, 0)
+        md_path = self.proj / "reviews" / f"{TODAY}_plan-check.md"
+        json_path = md_path.with_suffix(".json")
+        md_before, json_before = md_path.read_text(encoding="utf-8"), json_path.read_text(encoding="utf-8")
+        json_path.chmod(0o444)
+        try:
+            r, rawtmp = self.run_review_with_tmpdir("--resume", str(md_path))
+        finally:
+            json_path.chmod(0o644)
+        self.assert_raw_saved(r, rawtmp, review_json())
+        self.assertEqual(md_path.read_text(encoding="utf-8"), md_before)
+        self.assertEqual(json_path.read_text(encoding="utf-8"), json_before)
+
+    def test_failed_md_append_on_resume_keeps_round_numbering_in_step_with_the_json(self):
+        self.assertEqual(self.run_review(*BASIC).returncode, 0)
+        md_path = self.proj / "reviews" / f"{TODAY}_plan-check.md"
+        md_path.chmod(0o444)
+        try:
+            r, rawtmp = self.run_review_with_tmpdir("--resume", str(md_path))
+        finally:
+            md_path.chmod(0o644)
+        self.assert_raw_saved(r, rawtmp, review_json())
+        self.assertEqual(len(json.loads(md_path.with_suffix(".json").read_text(encoding="utf-8"))["rereviews"]), 1)
+        self.assertNotIn("## Re-review", md_path.read_text(encoding="utf-8"))
+        self.assertEqual(self.run_review("--resume", str(md_path)).returncode, 0)
+        self.assertIn("## Author response (round 3)", md_path.read_text(encoding="utf-8"))
 
 
 class CodexModelFromConfigTest(ReviewCase):

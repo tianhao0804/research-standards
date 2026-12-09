@@ -63,14 +63,19 @@ class ReviewCase(unittest.TestCase):
                               text=True, encoding="utf-8", env=self.review_env(**extra_env),
                               cwd=str(cwd or self.proj))
 
-    def start_review(self, *args, **extra_env):
-        """Like run_review, but returns the running Popen (stdout/stderr piped)."""
-        def default_sigint():  # a parent that ignores SIGINT would otherwise be inherited
-            signal.signal(signal.SIGINT, signal.SIG_DFL)
+    def start_review(self, *args, ignore=(), **extra_env):
+        """Like run_review, but returns the running Popen (stdout/stderr piped).
+
+        `ignore`: signals the child starts with set to SIG_IGN (as under `nohup`).
+        """
+        def prepare():
+            signal.signal(signal.SIGINT, signal.SIG_DFL)  # a parent that ignores SIGINT would be inherited
+            for signum in ignore:
+                signal.signal(signum, signal.SIG_IGN)
         return subprocess.Popen([sys.executable, str(REVIEW), *args], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8",
                                 env=self.review_env(**extra_env), cwd=str(self.proj),
-                                preexec_fn=default_sigint)
+                                preexec_fn=prepare)
 
     def calls(self):
         if not self.log.exists():

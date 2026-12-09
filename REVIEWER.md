@@ -69,7 +69,7 @@ Both are committed to git. Verdicts: `accept`, `minor`, `major`, `reject`. Each 
 | 2 | usage error: bad arguments (including `--timeout` ≤ 0), record exists, no project root, missing or corrupt `.json` sidecar, recorded artifact missing or unreadable on `--resume`, unresumable session, Python < 3.8 | fix the command or the record |
 | 3 | reviewer CLI not found | tell the user; it must be installed and on PATH |
 | 4 | timeout | retry with a larger `--timeout`, or narrow the artifacts |
-| 5 | reviewer CLI failed (not logged in, no network), or the record could not be written (the raw reply is saved to the temp file printed) | tell the user; show the error |
+| 5 | reviewer CLI failed (not logged in, no network), or the record could not be written (the raw reply is saved to the temp file printed) — see [Known limitations](#known-limitations) | tell the user; show the error |
 | 6 | output did not match the schema (`parse_failed`) | the raw output is in the record; tell the user. You can `--resume` the same record |
 | 129 / 143 | terminated by SIGHUP / SIGTERM; the reviewer process is killed | rerun |
 | 130 | interrupted with Ctrl-C | rerun |

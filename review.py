@@ -225,8 +225,13 @@ class Terminated(BaseException):
 
 @contextlib.contextmanager
 def terminate_on_signals():
-    """Turn SIGTERM/SIGHUP into `Terminated`, so the caller can kill the reviewer CLI before exiting."""
-    signums = (signal.SIGTERM, signal.SIGHUP)
+    """Turn SIGTERM/SIGHUP into `Terminated`, so the caller can kill the reviewer CLI before exiting.
+
+    A signal that is already ignored (e.g. SIGHUP under `nohup`) stays ignored, and the reviewer CLI inherits that.
+    """
+    # Not covered (millisecond windows): a signal arriving before run_reviewer has bound `proc`,
+    # or inside its TimeoutExpired branch, while kill_and_reap runs, can leave the CLI's group running.
+    signums = tuple(s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN)
 
     def handler(signum, frame):
         for s in signums:  # a second signal must not interrupt the cleanup
@@ -456,10 +461,17 @@ def new_review(args) -> int:
     try:
         md_path.parent.mkdir(exist_ok=True)
         md_path.write_text("\n".join(parts), encoding="utf-8")
-        json_path.write_text(json.dumps({"meta": meta, "review": data,
-                                         "raw": raw if data is None else None,
-                                         "independent_approach": approach,
-                                         "rereviews": []}, indent=2) + "\n", encoding="utf-8")
+        try:
+            json_path.write_text(json.dumps({"meta": meta, "review": data,
+                                             "raw": raw if data is None else None,
+                                             "independent_approach": approach,
+                                             "rereviews": []}, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            try:  # no half-written pair: a leftover .md would block rerunning the same --name
+                md_path.unlink()
+            except OSError:
+                pass
+            raise
     except OSError as exc:
         raise record_write_error(raw, exc)
     print(f"wrote reviews/{md_path.name}")
@@ -569,10 +581,11 @@ def resume_review(args) -> int:
     if data is not None and data["findings"]:
         parts += author_response_stub(data["findings"], f"## Author response (round {round_no})")
     try:
+        record["rereviews"].append({"meta": meta, "review": data, "raw": raw if data is None else None})
+        # The .json first: round numbers come from it, so they stay in step if the .md append fails.
+        json_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         with md_path.open("a", encoding="utf-8") as fh:
             fh.write("\n".join(parts))
-        record["rereviews"].append({"meta": meta, "review": data, "raw": raw if data is None else None})
-        json_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:
         raise record_write_error(raw, exc)
     print(f"appended re-review to {md_path.name}")
