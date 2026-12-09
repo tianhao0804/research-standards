@@ -87,3 +87,7 @@ fi
 
 for f in ${created[@]+"${created[@]}"}; do echo "created  $f"; done
 for f in ${skipped[@]+"${skipped[@]}"}; do echo "skipped  $f"; done
+
+echo
+echo "Next: fill in AGENTS.md. Then run 'claude' once in this project and approve external imports,"
+echo "so CLAUDE.md can load _standards/AGENTS.md (it lives outside the project)."

@@ -33,7 +33,7 @@ cd ~/projects/my-study && ~/research-standards/init.sh --link
 New projects also accept `--name <project-name>` (default: directory name) and `--no-git` (skip `git init`). `--link` also adds any missing core files and never overwrites existing files.
 Then fill in the project's `AGENTS.md` (goal, phase, key files, machines, environments, how to run).
 
-How it fits together: each project's `_standards` is a symlink to `~/research-standards` and is gitignored, so every project always follows the latest standards. Codex reads the project `AGENTS.md`, which points to `_standards/AGENTS.md`; Claude Code reads `CLAUDE.md`, which imports both.
+How it fits together: each project's `_standards` is a symlink to `~/research-standards` and is gitignored, so every project always follows the latest standards. Codex reads the project `AGENTS.md`, which points to `_standards/AGENTS.md`; Claude Code reads `CLAUDE.md`, which imports both. Because `_standards/AGENTS.md` resolves outside the project, Claude Code treats it as an external import: run `claude` once in each new project and approve external imports. Until then (and in `claude -p` runs of an unapproved project) `CLAUDE.md` tells Claude to read the file itself.
 
 ## Develop
 ```bash
