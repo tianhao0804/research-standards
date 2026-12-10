@@ -7,7 +7,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 DOCS = ["AGENTS.md", "STRUCTURE.md", "NAMING.md", "PRACTICES.md", "REVIEWER.md", "README.md"]
-DIRS = ["notes/", "data/", "src/", "tests/", "scripts/", "configs/", "runs/", "analysis/",
+DIRS = ["notes/", "scratch/", "data/", "src/", "tests/", "scripts/", "configs/", "runs/", "analysis/",
         "results/", "paper/", "reviews/", "docs/", "envs/", "transfer/", "_archive/"]
 
 
@@ -90,7 +90,7 @@ class DocsTest(unittest.TestCase):
         self.assertEqual(negated - yes_row, set(), "gitignore exception missing from the 'yes' row")
 
     def test_item_templates_exist(self):
-        for name in ["templates/run.md", "templates/data-README.md", "templates/transfer-LOG.md"]:
+        for name in ["templates/run.md", "templates/data-README.md", "templates/transfer-LOG.md", "templates/scratch-README.md"]:
             self.assertTrue((REPO / name).is_file(), name)
 
 

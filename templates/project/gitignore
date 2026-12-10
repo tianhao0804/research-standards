@@ -10,6 +10,9 @@ data/*
 
 # Run outputs stay out of git
 runs/*/outputs/
+
+# Scratch task outputs stay out of git
+scratch/*/outputs/
 runs/*/slurm-*.out
 
 # Installed environments

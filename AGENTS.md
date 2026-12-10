@@ -11,6 +11,7 @@ These rules apply to every project that has this repository at `_standards/` (a 
 - Put everything where [_standards/STRUCTURE.md](STRUCTURE.md) says. Create directories on demand, using exactly those names.
 - Name files and directories per [_standards/NAMING.md](NAMING.md). Never use `final`, `new`, `v2`, `old`, `tmp`, or `copy` as version markers.
 - Ask the user before creating a top-level directory that `_standards/STRUCTURE.md` does not define.
+- An ad-hoc request with no other home (quick check, conversion, one-off script) goes in `scratch/YYYY-MM-DD_<desc>/`, never loose in the project root or another directory.
 
 ## Ask the user first
 Do not do any of the following without explicit approval in the current conversation:
@@ -27,6 +28,7 @@ Do not do any of the following without explicit approval in the current conversa
 
 ## Record keeping
 - Each run gets `runs/YYYY-MM-DD_<desc>/run.md` from `_standards/templates/run.md`, written before submission and updated after (job ID, status, outcome).
+- Each scratch task gets a `README.md` from `_standards/templates/scratch-README.md`.
 - Record important decisions and their rationale in `notes/decisions.md`.
 - New datasets get a row in `data/README.md` (template: `_standards/templates/data-README.md`).
 - Each transfer gets a row in `transfer/LOG.md` (template: `_standards/templates/transfer-LOG.md`).

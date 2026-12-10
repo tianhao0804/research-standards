@@ -38,6 +38,8 @@ class InitTest(unittest.TestCase):
         self.assertIn(date.today().isoformat(), (p / "README.md").read_text(encoding="utf-8"))
         self.assertIn("_standards", (p / ".gitignore").read_text(encoding="utf-8").splitlines())
         self.assertTrue((p / "notes" / "decisions.md").is_file())
+        self.assertTrue((p / "scratch").is_dir())
+        self.assertIn("created  scratch/", r.stdout)
         self.assertTrue((p / "_standards").is_symlink())
         self.assertEqual(os.readlink(p / "_standards"), str(self.std_home))
         self.assertTrue((p / ".git").is_dir())
@@ -73,6 +75,7 @@ class InitTest(unittest.TestCase):
         self.assertEqual((self.tmp / "proj" / "AGENTS.md").read_text(encoding="utf-8"), "custom\n")
         self.assertIn("skipped  AGENTS.md", r.stdout)
         self.assertIn("skipped  _standards", r.stdout)
+        self.assertIn("skipped  scratch/", r.stdout)
 
     def test_link_mode_adopts_existing_project(self):
         p = self.tmp / "old"
@@ -155,6 +158,7 @@ class InitTest(unittest.TestCase):
                  "runs/2026-01-01_a/outputs/big.bin", "runs/2026-01-01_a/slurm-123.out",
                  "runs/2026-01-01_a/submit.sh", "transfer/pkg.tar.gz", "transfer/LOG.md",
                  "envs/_installed/a/bin/python", "envs/analysis.yml", ".env", "results/figures/f.pdf",
+                 "scratch/2026-01-01_x/README.md", "scratch/2026-01-01_x/check.py", "scratch/2026-01-01_x/outputs/big.csv",
                  "paper/main.tex", "paper/refs.bib"] + latex
         for f in files:
             (p / f).parent.mkdir(parents=True, exist_ok=True)
@@ -163,11 +167,13 @@ class InitTest(unittest.TestCase):
                              capture_output=True, text=True, cwd=str(p)).stdout
         tracked = {line[3:] for line in out.splitlines()}
         for f in ["data/README.md", "runs/2026-01-01_a/run.md", "runs/2026-01-01_a/submit.sh",
-                  "transfer/LOG.md", "envs/analysis.yml", "results/figures/f.pdf",
+                  "transfer/LOG.md", "envs/analysis.yml", "results/figures/f.pdf", "scratch/2026-01-01_x/README.md",
+                  "scratch/2026-01-01_x/check.py",
                   "paper/main.tex", "paper/refs.bib"]:
             self.assertIn(f, tracked)
         for f in ["data/raw/x.csv", "runs/2026-01-01_a/outputs/big.bin", "runs/2026-01-01_a/slurm-123.out",
-                  "transfer/pkg.tar.gz", "envs/_installed/a/bin/python", ".env", "_standards"] + latex:
+                  "transfer/pkg.tar.gz", "envs/_installed/a/bin/python", ".env", "_standards",
+                  "scratch/2026-01-01_x/outputs/big.csv"] + latex:
             self.assertNotIn(f, tracked)
 
 

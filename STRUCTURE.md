@@ -6,6 +6,7 @@ The fixed directory vocabulary for every project. Use exactly these names, and c
 |---|---|---|
 | `README.md`, `AGENTS.md`, `CLAUDE.md`, `.gitignore` | project entry points | core |
 | `notes/` | dated notes `YYYY-MM-DD_<topic>.md`; `decisions.md` (decision + rationale + date) | core |
+| `scratch/` | ad-hoc agent tasks that belong nowhere else (quick checks, conversions, one-off scripts, small lookups): one `scratch/YYYY-MM-DD_<desc>/` per task with a `README.md`, scripts, and `outputs/` (gitignored) | core |
 | `data/` | `raw/` (read-only, never modified), `external/`, `interim/`, `processed/`; only `data/README.md` (source, date, checksum per dataset) is committed | when data exists |
 | `src/<pkg>/` | reusable code as an installable package | software dev |
 | `tests/` | tests for `src/` | with `src/` |
@@ -24,6 +25,10 @@ The fixed directory vocabulary for every project. Use exactly these names, and c
 ## Runs versus analysis
 
 `runs/` produces raw outputs; `analysis/` consumes them and writes to `results/`.
+
+## Scratch versus runs and analysis
+
+`scratch/` is for small, self-contained jobs. Anything submitted to HPC, needing a recorded commit and environment, or feeding a paper goes in `runs/` or `analysis/`. If a scratch result becomes important, redo it properly there and note where in the scratch task's `README.md` (status `promoted`).
 
 ## Per-run layout
 

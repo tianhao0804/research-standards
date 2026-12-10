@@ -48,11 +48,17 @@ The working practices every project follows, from data handling to git. Director
 
 | Path | In git? |
 |---|---|
-| `AGENTS.md`, `CLAUDE.md`, `README.md`, `.gitignore`, `notes/`, `src/`, `tests/`, `scripts/`, `configs/`, `analysis/`, `results/`, `paper/`, `reviews/`, `docs/`, `_archive/`, `pyproject.toml` and its lock file (Python-package projects), `envs/*.yml`/definition files, `data/README.md`, `transfer/LOG.md`, `runs/*/run.md`, the job script in each `runs/*/`, `runs/*/inputs/` | yes |
-| `_standards`, `.env`, `data/*` (except README), `runs/*/outputs/`, `runs/*/slurm-*.out`, `envs/_installed/`, `.venv/`, `transfer/*` (except LOG.md), LaTeX build files (`paper/*.aux`, `paper/*.log`, `paper/*.out`, `paper/*.toc`, `paper/*.bbl`, `paper/*.blg`, `paper/*.fls`, `paper/*.fdb_latexmk`, `paper/*.synctex.gz`), `__pycache__/`, `*.pyc`, `.ipynb_checkpoints/`, `.DS_Store` | no |
+| `AGENTS.md`, `CLAUDE.md`, `README.md`, `.gitignore`, `notes/`, `src/`, `tests/`, `scripts/`, `configs/`, `analysis/`, `results/`, `paper/`, `reviews/`, `docs/`, `_archive/`, `pyproject.toml` and its lock file (Python-package projects), `envs/*.yml`/definition files, `data/README.md`, `transfer/LOG.md`, `runs/*/run.md`, the job script in each `runs/*/`, `runs/*/inputs/`, `scratch/` (each task's `README.md` and scripts) | yes |
+| `_standards`, `.env`, `data/*` (except README), `runs/*/outputs/`, `runs/*/slurm-*.out`, `scratch/*/outputs/`, `envs/_installed/`, `.venv/`, `transfer/*` (except LOG.md), LaTeX build files (`paper/*.aux`, `paper/*.log`, `paper/*.out`, `paper/*.toc`, `paper/*.bbl`, `paper/*.blg`, `paper/*.fls`, `paper/*.fdb_latexmk`, `paper/*.synctex.gz`), `__pycache__/`, `*.pyc`, `.ipynb_checkpoints/`, `.DS_Store` | no |
 
 The project `.gitignore` installed by `init.sh` implements this table.
 
 ## 10. Tidiness
 - Retire material to `_archive/`; never scatter it.
 - `_archive/` is committed, so never move large data or run outputs into it; they stay where their ignore rules apply.
+
+## 11. Scratch tasks
+- One directory per ad-hoc task: `scratch/YYYY-MM-DD_<desc>/`, named per NAMING.md.
+- Each has a `README.md` from `_standards/templates/scratch-README.md`: request, approach, outputs, status (`done`, `abandoned`, or `promoted`).
+- Scripts and the README are committed; anything bulky goes in the task's `outputs/` (gitignored).
+- Results that matter are redone in `runs/` or `analysis/`; mark the scratch task `promoted` and say where.

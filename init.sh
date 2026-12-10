@@ -79,6 +79,12 @@ install_file README.md README.md
 install_file gitignore .gitignore
 install_file notes/decisions.md notes/decisions.md
 
+if [ -d "$dir/scratch" ]; then
+  skipped+=("scratch/")
+else
+  mkdir -p "$dir/scratch"; created+=("scratch/")
+fi
+
 if ! grep -qxF '_standards' "$dir/.gitignore"; then
   printf '\n# research-standards (link or local clone; not part of this project)\n_standards\n' >> "$dir/.gitignore"
   created+=(".gitignore: added _standards")

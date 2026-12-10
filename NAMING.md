@@ -8,7 +8,7 @@ Lowercase, no spaces; `-` joins words within a part, `_` separates parts: `2026-
 - Bad: `runs/2026-12-08_LR sweep/`
 
 ## Dates
-ISO-date prefix for accumulating items (`notes/`, `runs/`, `reviews/`, `transfer/` packages); no date for living items (`src/`, `configs/`, `envs/`). `notes/decisions.md` is the one undated file in `notes/`: a living document.
+ISO-date prefix for accumulating items (`notes/`, `runs/`, `scratch/`, `reviews/`, `transfer/` packages); no date for living items (`src/`, `configs/`, `envs/`). `notes/decisions.md` is the one undated file in `notes/`: a living document.
 - Good: `notes/2026-12-08_batch-size.md`, `configs/train-gpu.yml`
 - Bad: `runs/lr-sweep/` (accumulating item without date), `configs/2026-12-08_train-gpu.yml` (living item with date)
 

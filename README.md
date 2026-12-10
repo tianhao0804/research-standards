@@ -12,7 +12,7 @@ Shared conventions for research projects: agent instructions for Claude Code and
 | [PRACTICES.md](PRACTICES.md) | data, runs, HPC, environments, notes, transfers, git |
 | `init.sh` | scaffold a project / recreate its `_standards` link |
 | `review.py` | run an independent review (Python 3.8+, stdlib only) |
-| `templates/` | files `init.sh` installs, per-item templates agents copy (`run.md`, data manifest, transfer log), and `review.py`'s prompts and schema (`templates/review/`) |
+| `templates/` | files `init.sh` installs, per-item templates agents copy (`run.md`, data manifest, transfer log, scratch-task README), and `review.py`'s prompts and schema (`templates/review/`) |
 
 ## Install and use
 Each project has `_standards/` at its root, in one of two ways. Both are gitignored by the project.
@@ -25,7 +25,7 @@ Step by step:
 ```bash
 cd ~/projects/my-study
 git clone https://github.com/tianhao0804/research-standards.git _standards
-_standards/init.sh .                 # creates AGENTS.md, CLAUDE.md, README.md, .gitignore, notes/, git init
+_standards/init.sh .                 # creates AGENTS.md, CLAUDE.md, README.md, .gitignore, notes/, scratch/, git init
 git -C _standards pull               # later: update this project's standards
 ```
 Each project pins its own copy and updates when you pull. Claude Code loads `_standards/AGENTS.md` directly, because it is inside the project. After cloning a project onto a new machine, clone `_standards` again the same way.
